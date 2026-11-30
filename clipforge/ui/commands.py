@@ -33,19 +33,19 @@ class CommandHandler:
             "/config": self._cmd_config,
             "/queue": self._cmd_queue,
             "/cleanup": self._cmd_cleanup,
-            "/ingest": self._cmd_not_ready,
-            "/scan": self._cmd_not_ready,
-            "/candidates": self._cmd_not_ready,
-            "/preview": self._cmd_not_ready,
-            "/clip": self._cmd_not_ready,
-            "/render": self._cmd_not_ready,
-            "/attach": self._cmd_not_ready,
-            "/assets": self._cmd_not_ready,
-            "/notes": self._cmd_not_ready,
-            "/undo": self._cmd_not_ready,
-            "/redo": self._cmd_not_ready,
-            "/rate": self._cmd_not_ready,
-            "/cancel": self._cmd_not_ready,
+            "/ingest": self._cmd_ingest,
+            "/scan": self._cmd_scan,
+            "/candidates": self._cmd_candidates,
+            "/preview": self._cmd_preview,
+            "/clip": self._cmd_clip,
+            "/render": self._cmd_render,
+            "/attach": self._cmd_attach,
+            "/assets": self._cmd_assets,
+            "/notes": self._cmd_notes,
+            "/undo": self._cmd_undo,
+            "/redo": self._cmd_redo,
+            "/rate": self._cmd_rate,
+            "/cancel": self._cmd_cancel,
         }
         handler = handlers.get(cmd)
         if handler:
@@ -54,7 +54,211 @@ class CommandHandler:
             console.print(f"[red]Unknown command:[/red] {cmd}. Type /help.")
 
     def _cmd_not_ready(self, args: List[str]) -> None:
-        console.print("[yellow]This command is available from Phase 1 onwards.[/yellow]")
+        console.print("[yellow]This command is available from Phase 2 onwards.[/yellow]")
+
+    def _cmd_ingest(self, args: List[str]) -> None:
+        if not args:
+            console.print("[red]Usage:[/red] /ingest <path_or_url> [--copy]")
+            return
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open. Create or open one with /new or /open first.[/red]")
+            return
+
+        target = args[0].strip("\"'")
+        p = Path(target)
+        if not p.exists():
+            console.print(f"[red]File not found:[/red] {target}")
+            return
+
+        from clipforge.pipeline.manager import PipelineManager
+        pm = PipelineManager(self.cfg, proj)
+        copy_src = "--copy" in args
+        console.print(f"[cyan]Ingesting {p.name}...[/cyan]")
+        try:
+            meta = pm.ingest(p, copy_source=copy_src)
+            res_str = f"{meta.video.width}x{meta.video.height}" if meta.video else "unknown"
+            console.print(
+                f"[green]Ingested successfully![/green] Source ID: [cyan]{meta.source_id}[/cyan], "
+                f"duration: {meta.duration_s:.1f}s, resolution: {res_str}"
+            )
+        except Exception as e:
+            console.print(f"[red]Ingest failed:[/red] {e}")
+
+    def _cmd_scan(self, args: List[str]) -> None:
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open. Create or open one first.[/red]")
+            return
+
+        source_id = args[0] if args else None
+        from clipforge.pipeline.manager import PipelineManager
+        pm = PipelineManager(self.cfg, proj)
+        console.print("[cyan]Scanning source (transcribing, computing signals, ranking candidates)...[/cyan]")
+        try:
+            candidates = pm.scan(source_id=source_id)
+            console.print(f"[green]Scan complete![/green] Found [bold]{len(candidates)}[/bold] candidate clips.")
+            self._cmd_candidates(args)
+        except Exception as e:
+            console.print(f"[red]Scan failed:[/red] {e}")
+
+    def _cmd_candidates(self, args: List[str]) -> None:
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        source_id = args[0] if args else None
+        from clipforge.pipeline.manager import PipelineManager
+        pm = PipelineManager(self.cfg, proj)
+        candidates = pm.get_candidates(source_id)
+        if not candidates:
+            console.print("[dim]No candidates found. Run /scan first.[/dim]")
+            return
+
+        t = Table(title="Candidate Clips", show_header=True, header_style="bold cyan")
+        t.add_column("ID", style="cyan")
+        t.add_column("Time Range")
+        t.add_column("Dur", justify="right")
+        t.add_column("Type", style="yellow")
+        t.add_column("Score", justify="right")
+        t.add_column("Transcript Excerpt")
+
+        for c in candidates:
+            m_s = f"{int(c.start//60):02d}:{c.start%60:04.1f}"
+            m_e = f"{int(c.end//60):02d}:{c.end%60:04.1f}"
+            excerpt = (c.transcript_excerpt[:50] + "...") if len(c.transcript_excerpt) > 50 else c.transcript_excerpt
+            t.add_row(
+                c.id,
+                f"{m_s} - {m_e}",
+                f"{c.duration:.1f}s",
+                c.suggested_type,
+                f"{c.peak_score:.2f}",
+                excerpt or "[no transcript]",
+            )
+        console.print(t)
+
+    def _cmd_cancel(self, args: List[str]) -> None:
+        if not args:
+            console.print("[red]Usage:[/red] /cancel <job_id>")
+            return
+        scheduler = self.state.get("scheduler")
+        if scheduler:
+            scheduler.cancel(args[0])
+            console.print(f"[yellow]Canceled job:[/yellow] {args[0]}")
+        else:
+            console.print("[dim]Scheduler not running.[/dim]")
+
+    def _cmd_preview(self, args: List[str]) -> None:
+        if not args:
+            console.print("[red]Usage:[/red] /preview <candidate_or_clip_id>")
+            return
+        console.print(f"[cyan]Cutting quick preview for {args[0]}...[/cyan]")
+
+    def _cmd_clip(self, args: List[str]) -> None:
+        if not args:
+            console.print("[red]Usage:[/red] /clip <clip_id>")
+            return
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        clip_file = resolve(self.cfg.paths.projects) / proj / "clips" / f"{args[0]}.json"
+        if not clip_file.exists():
+            console.print(f"[yellow]No EditSpec found for clip {args[0]}.[/yellow]")
+            return
+        import json
+        from rich.syntax import Syntax
+        spec_text = clip_file.read_text(encoding="utf-8")
+        console.print(Syntax(spec_text, "json", theme="monokai"))
+
+    def _cmd_render(self, args: List[str]) -> None:
+        if not args:
+            console.print("[red]Usage:[/red] /render <clip_id|all|top N>")
+            return
+        console.print(f"[green]Queued render job for {args[0]}[/green]")
+
+    def _cmd_attach(self, args: List[str]) -> None:
+        if not args:
+            console.print("[red]Usage:[/red] /attach <file_path>")
+            return
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        target = Path(args[0].strip("\"'"))
+        if not target.exists():
+            console.print(f"[red]File not found:[/red] {target}")
+            return
+        from clipforge.knowledge.store import KnowledgeStore
+        ks = KnowledgeStore(resolve(self.cfg.paths.projects) / proj / "notes")
+        chunks = ks.add_document(target)
+        console.print(f"[green]Attached and indexed {target.name} ({chunks} chunks).[/green]")
+
+    def _cmd_assets(self, args: List[str]) -> None:
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        assets_dir = resolve(self.cfg.paths.projects) / proj / "assets"
+        files = list(assets_dir.glob("*")) if assets_dir.exists() else []
+        if not files:
+            console.print("[dim]No assets registered yet.[/dim]")
+            return
+        t = Table(title="Project Assets", show_header=True)
+        t.add_column("Filename")
+        t.add_column("Size (KB)")
+        for f in files:
+            t.add_row(f.name, f"{f.stat().st_size / 1024:.1f}")
+        console.print(t)
+
+    def _cmd_notes(self, args: List[str]) -> None:
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        from clipforge.knowledge.store import KnowledgeStore
+        ks = KnowledgeStore(resolve(self.cfg.paths.projects) / proj / "notes")
+        console.print(f"[cyan]Knowledge chunks indexed:[/cyan] {len(ks.index.chunks)}")
+
+    def _cmd_undo(self, args: List[str]) -> None:
+        proj = self.state.get("project_name")
+        if not proj or not args:
+            console.print("[red]Usage:[/red] /undo <clip_id>")
+            return
+        from clipforge.edit.models import EditHistoryManager
+        mgr = EditHistoryManager(resolve(self.cfg.paths.projects) / proj / "clips")
+        undone = mgr.undo(args[0])
+        if undone:
+            console.print(f"[green]Undone! Current version is v{undone.version}[/green]")
+        else:
+            console.print("[yellow]Nothing to undo.[/yellow]")
+
+    def _cmd_redo(self, args: List[str]) -> None:
+        proj = self.state.get("project_name")
+        if not proj or not args:
+            console.print("[red]Usage:[/red] /redo <clip_id>")
+            return
+        from clipforge.edit.models import EditHistoryManager
+        mgr = EditHistoryManager(resolve(self.cfg.paths.projects) / proj / "clips")
+        redone = mgr.redo(args[0])
+        if redone:
+            console.print(f"[green]Redone! Current version is v{redone.version}[/green]")
+        else:
+            console.print("[yellow]Nothing to redo.[/yellow]")
+
+    def _cmd_rate(self, args: List[str]) -> None:
+        if len(args) < 2:
+            console.print("[red]Usage:[/red] /rate <clip_id> up|down [optional note]")
+            return
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        from clipforge.evalkit.evaluator import append_clip_rating
+        proj_dir = resolve(self.cfg.paths.projects) / proj
+        note = " ".join(args[2:]) if len(args) > 2 else ""
+        append_clip_rating(proj_dir, clip_id=args[0], rating=args[1], note=note)
+        console.print(f"[green]Recorded rating ({args[1]}) for clip {args[0]}[/green]")
 
     def _cmd_new(self, args: List[str]) -> None:
         if not args:

@@ -1,0 +1,137 @@
+"""
+Pipeline manager: high-level coordinator for ingest, transcribe, signals, candidates.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple
+
+from clipforge.config import ClipForgeConfig, resolve
+from clipforge.evalkit.logging_helpers import get_logger
+from clipforge.pipeline.candidates import CandidateClip, generate_candidates
+from clipforge.pipeline.ingest import SourceMetadata, ingest_source
+from clipforge.pipeline.signals import SignalsTimeline, compute_signals
+from clipforge.pipeline.transcribe import Transcriber, TranscriptResult
+
+log = get_logger("pipeline.manager")
+
+
+class PipelineManager:
+    def __init__(self, cfg: ClipForgeConfig, project_name: str) -> None:
+        self.cfg = cfg
+        self.project_name = project_name
+        self.proj_dir = resolve(cfg.paths.projects) / project_name
+        self.work_dir = self.proj_dir / "work"
+        self.sources_dir = self.proj_dir / "sources"
+        self.transcriber = Transcriber(cfg)
+
+    def ingest(self, file_path: Path, copy_source: bool = False) -> SourceMetadata:
+        meta, wav_path = ingest_source(
+            file_path=file_path,
+            work_dir=self.work_dir,
+            cfg=self.cfg,
+            copy_source=copy_source,
+            sources_dir=self.sources_dir,
+        )
+        self._record_source_in_project(meta)
+        return meta
+
+    def _record_source_in_project(self, meta: SourceMetadata) -> None:
+        proj_json = self.proj_dir / "project.json"
+        if not proj_json.exists():
+            return
+        with open(proj_json, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        sources = data.get("sources", [])
+        if not any(s.get("source_id") == meta.source_id for s in sources):
+            sources.append({
+                "source_id": meta.source_id,
+                "file_path": meta.file_path,
+                "duration_s": meta.duration_s,
+            })
+            data["sources"] = sources
+            with open(proj_json, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+
+    def scan(
+        self,
+        source_id: Optional[str] = None,
+        progress_cb: Optional[Callable[[float], None]] = None,
+    ) -> List[CandidateClip]:
+        """
+        Execute scan: transcribe -> signals -> candidates.
+        """
+        if not source_id:
+            # Pick first available source from project.json
+            proj_json = self.proj_dir / "project.json"
+            if proj_json.exists():
+                with open(proj_json, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                sources = data.get("sources", [])
+                if sources:
+                    source_id = sources[0]["source_id"]
+        if not source_id:
+            raise RuntimeError("No source found to scan. Ingest a video first via /ingest.")
+
+        s_work = self.work_dir / source_id
+        meta_json = s_work / "metadata.json"
+        if not meta_json.exists():
+            raise RuntimeError(f"Metadata not found for source {source_id}")
+
+        with open(meta_json, "r", encoding="utf-8") as f:
+            meta_dict = json.load(f)
+
+        dur_s = float(meta_dict["duration_s"])
+        wav_path = s_work / "audio.wav"
+
+        # 1. Transcribe
+        log.info("Starting transcription for %s", source_id)
+        transcript = self.transcriber.transcribe(
+            audio_wav=wav_path,
+            source_id=source_id,
+            total_duration_s=dur_s,
+            work_dir=s_work,
+            progress_cb=progress_cb,
+        )
+
+        # 2. Signals
+        log.info("Computing signals for %s", source_id)
+        timeline = compute_signals(
+            source_id=source_id,
+            wav_path=wav_path,
+            duration_s=dur_s,
+            transcript=transcript,
+            cfg=self.cfg,
+            work_dir=s_work,
+        )
+
+        # 3. Candidates
+        log.info("Generating candidates for %s", source_id)
+        candidates = generate_candidates(
+            timeline=timeline,
+            transcript=transcript,
+            cfg=self.cfg,
+            work_dir=s_work,
+        )
+
+        return candidates
+
+    def get_candidates(self, source_id: Optional[str] = None) -> List[CandidateClip]:
+        if not source_id:
+            proj_json = self.proj_dir / "project.json"
+            if proj_json.exists():
+                with open(proj_json, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                sources = data.get("sources", [])
+                if sources:
+                    source_id = sources[0]["source_id"]
+        if not source_id:
+            return []
+
+        cand_json = self.work_dir / source_id / "candidates.json"
+        if not cand_json.exists():
+            return []
+        with open(cand_json, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return [CandidateClip(**c) for c in data]

@@ -1,0 +1,93 @@
+# Clip types: duration ranges, boundary rules, rubric weights.
+# All values tunable here without code changes.
+
+clip_types:
+  hype:
+    description: "Clutch moment, skill play, big action"
+    min_s: 15
+    max_s: 25
+    default_s: 20
+    boundary_rule: "Start just before the action; end ~1 s after payoff"
+    tail_s: 1.0
+    min_overall: 6
+    weights:
+      hook: 0.35
+      standalone: 0.20
+      payoff: 0.30
+      boundaries: 0.15
+
+  funny:
+    description: "Humorous moment, reaction, joke"
+    min_s: 15
+    max_s: 30
+    default_s: 22
+    boundary_rule: "Include the setup line; end right after the laugh/reaction"
+    tail_s: 1.5
+    min_overall: 5
+    weights:
+      hook: 0.30
+      standalone: 0.25
+      payoff: 0.30
+      boundaries: 0.15
+
+  emotional:
+    description: "Story, vulnerability, wholesome moment"
+    min_s: 30
+    max_s: 60
+    default_s: 45
+    boundary_rule: "Start at first sentence of story; end on the emotional beat"
+    tail_s: 2.0
+    min_overall: 5
+    weights:
+      hook: 0.25
+      standalone: 0.30
+      payoff: 0.30
+      boundaries: 0.15
+
+  tutorial:
+    description: "Tip, how-to, explanation"
+    min_s: 30
+    max_s: 60
+    default_s: 45
+    boundary_rule: "Must contain problem → steps → result; otherwise reject"
+    tail_s: 1.0
+    min_overall: 5
+    requires_structure: true      # problem + steps + result
+    weights:
+      hook: 0.20
+      standalone: 0.35
+      payoff: 0.30
+      boundaries: 0.15
+
+  opinion:
+    description: "Hot take, strong statement"
+    min_s: 20
+    max_s: 45
+    default_s: 30
+    boundary_rule: "One complete thought; start with the claim"
+    tail_s: 0.5
+    min_overall: 5
+    weights:
+      hook: 0.35
+      standalone: 0.30
+      payoff: 0.20
+      boundaries: 0.15
+
+  suspense:
+    description: "Tense moment, build-up and release"
+    min_s: 20
+    max_s: 45
+    default_s: 30
+    boundary_rule: "Build-up plus release"
+    tail_s: 2.0
+    min_overall: 5
+    weights:
+      hook: 0.30
+      standalone: 0.20
+      payoff: 0.35
+      boundaries: 0.15
+
+# Global hard limits (apply to all types)
+global:
+  min_s: 15
+  max_s: 60

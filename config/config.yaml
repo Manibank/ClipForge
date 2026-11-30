@@ -1,0 +1,119 @@
+# ClipForge base configuration — all defaults. Profile files override; project.json overrides further.
+# Unknown keys are errors. Every value has a comment.
+
+app:
+  name: ClipForge                # Working name constant; change here only
+  version: "0.1.0"
+  log_level: INFO                # DEBUG | INFO | WARNING | ERROR
+
+paths:
+  projects: projects             # Relative to root
+  cache: cache
+  tmp: cache/tmp
+  logs: logs
+  bin: bin
+  models: models
+  eval: eval
+  assets: assets
+
+disk:
+  min_free_gb: 20                # Refuse/pause jobs below this
+  temp_dir: cache/tmp
+  cache_max_gb: 30               # Soft cap; /cleanup warns above this
+
+llm:
+  host: 127.0.0.1
+  port: 8080                     # Auto-picks next free port if busy
+  ctx: 8192
+  thinking_default: false        # /think on|off overrides per session
+  json_temperature: 0.2
+  chat_temperature: 0.7
+  top_p: 0.95
+  top_k: 20
+  max_tool_iterations: 6
+  health_timeout_s: 60           # Wait up to N seconds for server ready
+  request_timeout_s: 120
+
+whisper:
+  model: null                    # Filled by setup from manifest
+  language: auto                 # auto | en | ...
+  vad: true
+  word_timestamps: true
+  chunk_len_s: 300               # Process in 5-min chunks for resumability
+  chunk_overlap_s: 10
+
+ffmpeg:
+  encoder: auto                  # auto -> h264_amf if doctor-verified, else libx264
+  fps: 30
+  amf:
+    usage: high_quality
+    quality: quality
+    rc: vbr_peak
+    bitrate: 12M
+    maxrate: 16M
+  x264:
+    preset: veryfast
+    crf: 18
+  audio:
+    codec: aac
+    bitrate: 192k
+    rate: 48000
+  max_threads: 4
+  output_width: 1080
+  output_height: 1920
+
+ingest:
+  make_proxy: false              # Low-res proxy for preview (default off)
+  proxy_height: 360
+  copy_sources: false            # Copy source into sources/ (default: reference in place)
+  ytdlp_format: "bestvideo+bestaudio/best"
+  audio_sample_rate: 16000       # For Whisper (16 kHz mono)
+
+signals:
+  weights:
+    audio_energy: 0.25
+    laughter_like: 0.20
+    speech_burst: 0.10
+    chat_velocity: 0.25
+    keyword: 0.10
+    scene_change: 0.10
+  keywords: []                   # e.g. ["no way", "let's go"] — fill per project
+  scene_threshold: 0.4           # ffmpeg scene change score threshold
+  window_s: 1.0                  # Per-second feature computation
+
+candidates:
+  per_hour: 12
+  preroll_s: [3, 8]             # Min and max pre-roll before peak
+  min_gap_s: 20                  # Non-max suppression gap
+  top_k_for_frames: 5            # Top K candidates to pass to vision judging
+
+judge:
+  min_overall: 5                 # Reject clips below this overall score
+  frame_top_k: 5                 # Send frames for the top K candidates
+  overlap_reject_pct: 0.30       # Reject if > 30% overlap with higher-scored clip
+  transcript_max_chars: 2000     # Trim transcript excerpt to this
+
+reframe:
+  default_mode: center_crop      # center_crop | blur_fit | stacked | face_follow
+  face_sample_fps: 1             # MediaPipe face detection sample rate
+  face_corner_fraction: 0.35     # Corner region fraction for facecam detection
+  ema_alpha: 0.08                # Smoothing for face_follow path
+  hud_aware_crop: false          # HUD-aware crop (config flag)
+
+captions:
+  default_preset: bold_karaoke
+  burn_in: true
+  words_per_line: 3
+  uppercase: true
+
+scheduler:
+  max_cpu_workers: 1             # Concurrent CPU-only jobs
+  ffmpeg_priority: below_normal  # Windows process priority for bg jobs
+  job_db: cache/jobs.db
+
+logging:
+  app_log: logs/app.log
+  llm_log: logs/llm_calls.jsonl
+  tools_log: logs/tools.jsonl
+  rotate_mb: 20
+  rotate_count: 5

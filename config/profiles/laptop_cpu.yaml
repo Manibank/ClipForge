@@ -1,0 +1,31 @@
+# Profile: laptop_cpu — CPU-only, 8 GB RAM, no usable GPU
+# This file only overrides values from config.yaml; nothing is duplicated.
+
+_profile_name: laptop_cpu
+_match: []                       # Fallback: used when no Vulkan GPU matches any profile
+
+llm:
+  ctx: 4096
+  max_ctx: 4096
+  ngl: 0                         # CPU-only
+  kv_cache_type_k: q8_0
+  kv_cache_type_v: q8_0
+  flash_attn: true
+  parallel_slots: 1
+
+whisper:
+  model_size: small.en           # Preferred; fall back to base.en
+  device: cpu
+
+candidates:
+  frame_max_n: 6
+  frame_max_px: 336
+
+ffmpeg:
+  encoder: libx264               # CPU encoder
+  x264:
+    preset: veryfast
+    crf: 18
+
+scheduler:
+  exclusive_gpu: false

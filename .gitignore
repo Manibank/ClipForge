@@ -1,0 +1,39 @@
+# Virtual environment
+.venv/
+venv/
+ENV/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Binaries and downloaded models
+bin/
+models/qwen/
+models/whisper/
+*.gguf
+*.bin
+*.exe
+*.dll
+
+# Runtime caches and temporary files
+cache/
+cache/tmp/
+logs/
+*.log
+*.jsonl
+
+# User projects and output renders
+projects/
+eval/reports/
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,36 @@
+# ClipForge — Python dependencies
+# Pin versions for reproducibility; update deliberately.
+
+# Core UI
+rich==13.7.1
+prompt_toolkit==3.0.47
+
+# Config and data validation
+pydantic>=2.7,<3
+pyyaml==6.0.2
+
+# HTTP client (LLM server)
+httpx==0.27.2
+
+# Numeric / signal processing
+numpy==1.26.4
+scipy==1.13.1
+
+# Computer vision
+opencv-python==4.10.0.84
+mediapipe==0.10.14
+pillow==10.4.0
+
+# Document parsing
+pypdf==4.3.1
+python-docx==1.1.2
+
+# System info
+psutil==6.0.0
+
+# Testing
+pytest==8.3.3
+pytest-timeout==2.3.1
+
+# Optional (yt-dlp — not imported at startup; imported lazily)
+yt-dlp==2024.10.7

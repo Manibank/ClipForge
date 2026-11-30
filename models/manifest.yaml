@@ -1,0 +1,39 @@
+# ClipForge models manifest
+# Filled by setup. Unknown/unset fields left as null; setup will list repo files and let you pick.
+# sha256 is optional; set to null if unknown.
+
+models:
+  qwen_text:
+    repo: "Qwen/Qwen2.5-3B-Instruct-GGUF"      # HuggingFace repo (example; update after setup)
+    file_pattern: "*Q4_K_M*.gguf"
+    path: null                                   # Relative to models/; filled by setup
+    expected_size_gb: null
+    sha256: null
+
+  qwen_mmproj:
+    repo: "Qwen/Qwen2.5-VL-3B-Instruct-GGUF"   # Vision projector (example; update after setup)
+    file_pattern: "mmproj*.gguf"
+    path: null
+    expected_size_gb: null
+    sha256: null
+
+  whisper_large_v3_turbo:
+    repo: "ggerganov/whisper.cpp"
+    file_pattern: "ggml-large-v3-turbo-q5_0.bin"
+    path: null
+    expected_size_gb: null
+    sha256: null
+
+  whisper_medium:
+    repo: "ggerganov/whisper.cpp"
+    file_pattern: "ggml-medium*.bin"
+    path: null
+    expected_size_gb: null
+    sha256: null
+
+  whisper_small_en:
+    repo: "ggerganov/whisper.cpp"
+    file_pattern: "ggml-small.en*.bin"
+    path: null
+    expected_size_gb: null
+    sha256: null

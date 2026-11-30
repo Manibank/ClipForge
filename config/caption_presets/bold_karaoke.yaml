@@ -1,0 +1,18 @@
+preset: bold_karaoke
+font: Arial                      # Must exist in assets/fonts or system fonts
+font_size: 72
+outline_width: 3
+outline_color: "000000"          # Black
+primary_color: "FFFFFF"          # White
+secondary_color: "FFD700"        # Gold highlight (karaoke active word)
+shadow_depth: 1
+shadow_color: "000000"
+bold: true
+italic: false
+uppercase: true
+words_per_line: 3
+position: lower_third            # lower_third | center | top
+karaoke: true                    # Word-highlight karaoke mode
+margin_v: 80                     # Vertical margin from edge (pixels)
+margin_h: 40
+alignment: 2                     # ASS alignment: 2 = bottom center

@@ -58,6 +58,7 @@ class PathsConfig(BaseModel):
     tmp: str = "cache/tmp"
     logs: str = "logs"
     bin: str = "bin"
+    tools: str = "tools"
     models: str = "models"
     eval: str = "eval"
     assets: str = "assets"
@@ -322,3 +323,29 @@ def get_path(cfg: ClipForgeConfig, key: str) -> Path:
     if key not in paths_dict:
         raise KeyError(f"Unknown path key: {key}")
     return resolve(paths_dict[key])
+
+
+def find_tool_bin(
+    cfg: ClipForgeConfig,
+    tools_subdir: str,
+    bin_subdir: str,
+    names: List[str],
+    allow_system_path: bool = True,
+) -> Optional[Path]:
+    """Find a provisioned binary under tools/<subdir>, then bin/<subdir>, then system PATH."""
+    import shutil
+    search_dirs = [
+        resolve(cfg.paths.tools) / tools_subdir,
+        resolve(cfg.paths.bin) / bin_subdir,
+    ]
+    for d in search_dirs:
+        for name in names:
+            p = d / name
+            if p.exists() and p.is_file():
+                return p
+    if allow_system_path:
+        for name in names:
+            found = shutil.which(name)
+            if found:
+                return Path(found)
+    return None

@@ -52,36 +52,42 @@ class LlamaServerManager:
         return self._mode
 
     def _llama_binary(self) -> Optional[Path]:
-        llama_dir = resolve(self.cfg.paths.bin) / "llama"
-        for name in ["llama-server.exe", "llama-server", "server.exe", "server"]:
-            p = llama_dir / name
-            if p.exists():
-                return p
+        from clipforge.config import find_tool_bin
+        return find_tool_bin(
+            self.cfg,
+            tools_subdir="llama.cpp",
+            bin_subdir="llama",
+            names=["llama-server.exe", "llama-server", "server.exe", "server"],
+            allow_system_path=False,
+        )
+
+    def _manifest_item_path(self, item_id: str) -> Optional[Path]:
+        import json
+        models_dir = resolve(self.cfg.paths.models)
+        json_manifest = models_dir / "manifest.json"
+        if json_manifest.exists():
+            try:
+                data = json.loads(json_manifest.read_text(encoding="utf-8"))
+                for item in data.get("items", []):
+                    if item.get("id") == item_id and item.get("dest"):
+                        return resolve(item["dest"])
+            except Exception:
+                pass
+        import yaml
+        yaml_manifest = models_dir / "manifest.yaml"
+        if yaml_manifest.exists():
+            with open(yaml_manifest, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+            path_str = data.get("models", {}).get(item_id, {}).get("path")
+            if path_str:
+                return models_dir / path_str
         return None
 
     def _model_path(self) -> Optional[Path]:
-        import yaml
-        manifest = resolve(self.cfg.paths.models) / "manifest.yaml"
-        if not manifest.exists():
-            return None
-        with open(manifest, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
-        path_str = data.get("models", {}).get("qwen_text", {}).get("path")
-        if not path_str:
-            return None
-        return resolve(self.cfg.paths.models) / path_str
+        return self._manifest_item_path("qwen_text")
 
     def _mmproj_path(self) -> Optional[Path]:
-        import yaml
-        manifest = resolve(self.cfg.paths.models) / "manifest.yaml"
-        if not manifest.exists():
-            return None
-        with open(manifest, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
-        path_str = data.get("models", {}).get("qwen_mmproj", {}).get("path")
-        if not path_str:
-            return None
-        return resolve(self.cfg.paths.models) / path_str
+        return self._manifest_item_path("qwen_mmproj")
 
     def _build_cmd(self, mode: str) -> List[str]:
         binary = self._llama_binary()
@@ -89,8 +95,8 @@ class LlamaServerManager:
             raise RuntimeError("llama-server binary not found")
 
         model = self._model_path()
-        if not model:
-            raise RuntimeError("LLM model path not configured in manifest.yaml")
+        if not model or not model.exists():
+            raise RuntimeError(f"LLM model not found at {model}")
 
         llm = self.cfg.llm
         cmd = [
@@ -107,10 +113,10 @@ class LlamaServerManager:
             "--log-disable",
         ]
         if llm.flash_attn:
-            cmd += ["--flash-attn"]
+            cmd += ["--flash-attn", "on"]
         if mode == "vision":
             mmproj = self._mmproj_path()
-            if mmproj:
+            if mmproj and mmproj.exists():
                 cmd += ["--mmproj", str(mmproj)]
         return cmd
 
@@ -137,11 +143,12 @@ class LlamaServerManager:
         log.debug("Command: %s", " ".join(cmd))
 
         # Start process (suppress output unless debug)
+        binary = self._llama_binary()
         self._proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            cwd=str(resolve(self.cfg.paths.bin) / "llama"),
+            cwd=str(binary.parent) if binary else None,
         )
         self._mode = mode
 

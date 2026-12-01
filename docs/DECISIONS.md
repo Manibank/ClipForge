@@ -31,7 +31,12 @@
 - Rationale: supports karaoke highlighting, per-word timing, fine styling; ffmpeg subtitles filter supports ASS natively
 - Date: Phase 0
 
-## D007 — Ambiguity: Qwen3.5-4B doesn't exist as of spec write; using Qwen2.5-3B/7B as closest match
-- Decided: manifest.yaml uses Qwen2.5 family placeholders; exact model chosen by user at setup time
-- Rationale: spec says "Do not invent exact file names"; setup lists repo files and user picks
-- Date: Phase 0
+## D007 — Qwen3.5-4B GGUF + mmproj pinned in models/manifest.json
+- Decided: pin official `ggml-org/Qwen3.5-4B-GGUF` (`Qwen3.5-4B-Q4_K_M.gguf` + `mmproj-Qwen3.5-4B-Q8_0.gguf`) at exact commit SHA in `models/manifest.json` (and `models/manifest.yaml`)
+- Rationale: matches SPEC v1 Qwen3.5-4B Q4_K_M + mmproj; fits inside 8 GB RX 580 VRAM alongside 8192 q8_0 KV cache
+- Date: Release/DevOps pass
+
+## D008 — Self-contained bootstrap in tools/ and models/
+- Decided: provision Python (if missing), `.venv` (via `requirements.lock`), FFmpeg (`tools/ffmpeg`), llama.cpp (`tools/llama.cpp`), whisper.cpp (`tools/whisper.cpp`), and all weights (`models/`) inside repo root via `ClipForge.bat` -> `scripts/bootstrap.ps1`
+- Rationale: `git clone` + one double-click on a fresh Windows PC with zero manual steps or HF cache pollution
+- Date: Release/DevOps pass

@@ -186,8 +186,9 @@ def render_clip(
     final_output = output_dir / final_name
     temp_output = tmp_dir / f"rendering_{final_name}"
 
-    bin_dir = resolve(cfg.paths.bin) / "ffmpeg"
-    ffmpeg_bin = str(bin_dir / "ffmpeg.exe") if (bin_dir / "ffmpeg.exe").exists() else "ffmpeg"
+    from clipforge.config import find_tool_bin
+    found_ff = find_tool_bin(cfg, tools_subdir="ffmpeg", bin_subdir="ffmpeg", names=["ffmpeg.exe", "ffmpeg"])
+    ffmpeg_bin = str(found_ff) if found_ff else "ffmpeg"
 
     # Encoder determination
     preferred_encoder = cfg.ffmpeg.encoder

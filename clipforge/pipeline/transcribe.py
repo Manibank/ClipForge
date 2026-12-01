@@ -53,21 +53,16 @@ class TranscriptResult:
 
 
 def _find_whisper_bin(cfg: ClipForgeConfig) -> Optional[Path]:
-    whisper_dir = resolve(cfg.paths.bin) / "whisper"
-    for name in ["whisper-cli.exe", "whisper-cli", "main.exe", "main"]:
-        p = whisper_dir / name
-        if p.exists():
-            return p
-    # System path fallback
-    sys_which = shutil.which("whisper-cli") or shutil.which("main")
-    if sys_which:
-        return Path(sys_which)
-    return None
+    from clipforge.config import find_tool_bin
+    return find_tool_bin(
+        cfg,
+        tools_subdir="whisper.cpp",
+        bin_subdir="whisper",
+        names=["whisper-cli.exe", "whisper-cli", "main.exe", "main"],
+    )
 
 
 def _find_whisper_model(cfg: ClipForgeConfig) -> Optional[Path]:
-    import yaml
-    manifest_path = resolve(cfg.paths.models) / "manifest.yaml"
     models_dir = resolve(cfg.paths.models)
 
     # Check config model first
@@ -75,6 +70,21 @@ def _find_whisper_model(cfg: ClipForgeConfig) -> Optional[Path]:
         p = models_dir / cfg.whisper.model
         if p.exists():
             return p
+
+    # Check preferred profile model size against manifest.json
+    json_manifest = models_dir / "manifest.json"
+    if json_manifest.exists():
+        try:
+            data = json.loads(json_manifest.read_text(encoding="utf-8"))
+            pref = "whisper_large_v3_turbo" if (cfg.whisper.model_size or "").startswith("large") else "whisper_small_en"
+            for item_id in [pref, "whisper_large_v3_turbo", "whisper_small_en"]:
+                for item in data.get("items", []):
+                    if item.get("id") == item_id and item.get("dest"):
+                        cand = resolve(item["dest"])
+                        if cand.exists():
+                            return cand
+        except Exception:
+            pass
 
     # Check models dir for any ggml bin
     bins = list((models_dir / "whisper").glob("*.bin")) + list(models_dir.glob("*.bin"))

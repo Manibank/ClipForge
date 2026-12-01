@@ -54,8 +54,7 @@ class LLMClient:
             payload["tool_choice"] = "auto"
         if response_format:
             payload["response_format"] = response_format
-        if thinking:
-            payload["chat_template_kwargs"] = {"enable_thinking": True}
+        payload["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
         return self._post(payload)
 
     def chat_structured(

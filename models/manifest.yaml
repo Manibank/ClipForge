@@ -1,39 +1,29 @@
-# ClipForge models manifest
-# Filled by setup. Unknown/unset fields left as null; setup will list repo files and let you pick.
-# sha256 is optional; set to null if unknown.
-
+# ClipForge models manifest (YAML mirror of models/manifest.json for legacy/config callers)
 models:
   qwen_text:
-    repo: "Qwen/Qwen2.5-3B-Instruct-GGUF"      # HuggingFace repo (example; update after setup)
+    repo: "ggml-org/Qwen3.5-4B-GGUF"
     file_pattern: "*Q4_K_M*.gguf"
-    path: null                                   # Relative to models/; filled by setup
-    expected_size_gb: null
-    sha256: null
+    path: "qwen/Qwen3.5-4B-Q4_K_M.gguf"
+    expected_size_gb: 2.82
+    sha256: "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14"
 
   qwen_mmproj:
-    repo: "Qwen/Qwen2.5-VL-3B-Instruct-GGUF"   # Vision projector (example; update after setup)
+    repo: "ggml-org/Qwen3.5-4B-GGUF"
     file_pattern: "mmproj*.gguf"
-    path: null
-    expected_size_gb: null
-    sha256: null
+    path: "qwen/mmproj-Qwen3.5-4B-Q8_0.gguf"
+    expected_size_gb: 0.34
+    sha256: "5a5ba634d46d9888599963bfc52194eadf099e1efdbee46d71957d911cf62654"
 
   whisper_large_v3_turbo:
     repo: "ggerganov/whisper.cpp"
     file_pattern: "ggml-large-v3-turbo-q5_0.bin"
-    path: null
-    expected_size_gb: null
-    sha256: null
-
-  whisper_medium:
-    repo: "ggerganov/whisper.cpp"
-    file_pattern: "ggml-medium*.bin"
-    path: null
-    expected_size_gb: null
-    sha256: null
+    path: "whisper/ggml-large-v3-turbo-q5_0.bin"
+    expected_size_gb: 0.53
+    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
 
   whisper_small_en:
     repo: "ggerganov/whisper.cpp"
-    file_pattern: "ggml-small.en*.bin"
-    path: null
-    expected_size_gb: null
-    sha256: null
+    file_pattern: "ggml-small.en-q8_0.bin"
+    path: "whisper/ggml-small.en-q8_0.bin"
+    expected_size_gb: 0.25
+    sha256: "67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067"

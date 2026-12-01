@@ -1,74 +1,66 @@
 # ClipForge
 
-A local, offline-first, terminal-driven tool that turns long gaming streams into 9:16 short clips (15–60 s) and lets you refine them through free-form chat.
+A local, offline-first, terminal-driven tool that turns long videos and gaming streams into 9:16 short clips (15–60 s) with Qwen3.5-4B (text + vision), Whisper, OpenCV/MediaPipe, and FFmpeg (`h264_amf` / `libx264`).
 
-## Requirements
+## Quick Start (Home PC — Zero Manual Setup)
 
-- **Windows 10/11**, Python 3.11+
-- AMD RX 580 or any CPU (auto-detected)
-- ~20 GB free disk space
-
-## First-time setup
+**Home PC: install Git, `git clone <url>`, double-click `ClipForge.bat`.**
 
 ```bat
-setup.bat
+git clone https://github.com/Manibank/ClipForge.git
+cd ClipForge
+ClipForge.bat
 ```
 
-Then download the binaries manually (links shown by setup):
-- **ffmpeg** → `bin\ffmpeg\ffmpeg.exe` + `ffprobe.exe`
-- **llama-server** (Vulkan or CPU build) → `bin\llama\llama-server.exe`
-- **whisper-cli** → `bin\whisper\whisper-cli.exe`
-- **Qwen GGUF model** + mmproj → `models\qwen\`
-- **Whisper GGUF model** → `models\whisper\`
+On first run, `ClipForge.bat` (`scripts/bootstrap.ps1`) automatically provisions everything inside this folder:
+1. Detects or installs **Python 3.10–3.12** (via `winget` or standalone embeddable in `tools/python/`).
+2. Creates `.venv/` and installs pinned packages from `requirements.lock`.
+3. Downloads **FFmpeg** (`tools/ffmpeg/`, with `h264_amf` probe + `libx264` fallback), **llama.cpp** Vulkan/CPU (`tools/llama.cpp/`), and **whisper.cpp** (`tools/whisper.cpp/`).
+4. Downloads **Qwen3.5-4B Q4_K_M** + **vision mmproj** + **Whisper** weights into `models/` with resumable HTTP Range downloads and SHA256 verification.
+5. Runs `clipforge doctor --quick` (imports, FFmpeg encode, GPU/Vulkan, Qwen text, vision on `assets/test_frame.png`, strict-JSON tool call, VRAM fit, `projects/` writable).
+6. Launches the terminal UI.
 
-Verify everything works:
+* **First-run download size:** **4.41 GB** (**4.10 GiB**, verified from `models/manifest.json`).
+* **Subsequent runs:** start in seconds (all satisfied steps skip automatically; after `git pull`, changed `requirements.lock` or `models/manifest.json` re-sync automatically).
+* **Offline & free:** zero API keys, zero telemetry, everything stored inside this single folder (`projects/`, `models/`, `tools/`, `cache/`).
+
+## Repair & Diagnostics
 
 ```bat
-launch.bat --doctor
+.venv\Scripts\python -m clipforge doctor --quick   # Fast runtime + Qwen text/vision + tool check
+.venv\Scripts\python -m clipforge doctor           # Full check (also verifies SHA256 hashes + Whisper)
+.venv\Scripts\python -m clipforge repair           # Re-download any missing or corrupt files
 ```
 
-## Daily use
+Non-interactive provision check (used in CI / verification):
 
 ```bat
-launch.bat
+ClipForge.bat --check
 ```
 
-Inside the REPL:
+## Daily Use (REPL)
 
+```text
+/new my_stream                 # create a project
+/ingest C:\Videos\stream.mp4   # add a video (or YouTube URL)
+/scan                          # transcribe, compute signals, rank candidates
+/candidates                    # view ranked clips with scores
+Make captions bigger and add text "EPIC WIN" top right   # free-form chat
+/render top 3                  # render 9:16 vertical clips into projects\<name>\renders\
 ```
-/new mygaming_stream          # create a project
-/ingest C:\Videos\stream.mp4  # add a video (or paste a YouTube URL)
-/scan                         # find the best moments
-/candidates                   # view ranked clips with scores
-Find the funniest 30s moments, add bold captions   # free-text chat
-/render top 3                 # render the best 3 clips
-```
 
-Output files land in `projects\<name>\renders\`.
+## Hardware Profiles
 
-## Hardware profiles
+| Profile | Target | Notes |
+|---|---|---|
+| `home_rx580` | AMD RX 580 8 GB (Polaris) | Vulkan `llama-server` (`-ngl 99`, ctx 8192) + `h264_amf` (auto fallback `libx264`) |
+| `laptop_cpu` | CPU-only fallback | CPU `llama-server` (ctx 4096) + `libx264` |
 
-| Profile | When used |
-|---|---|
-| `home_rx580` | AMD RX 580 detected via Vulkan — GPU-accelerated LLM + AMF encoding |
-| `laptop_cpu` | Fallback — CPU-only, smaller context, software encode |
+Override profile: `launch.bat --profile laptop_cpu` or `--mock-llm` for testing without models.
 
-Override: `launch.bat --profile laptop_cpu`
-
-## Flags
-
-| Flag | Effect |
-|---|---|
-| `--doctor` | Run full environment check then exit |
-| `--no-llm` | Start without the LLM (editing/rendering only) |
-| `--mock-llm` | Use built-in mock server (testing) |
-| `--profile NAME` | Force a hardware profile |
-| `--project NAME` | Open a project on startup |
-
-## Development
+## Development & Pre-Push Check
 
 ```bat
-.venv\Scripts\python -m pytest   # run tests (no models/GPU needed)
+.venv\Scripts\python -m pytest
+powershell -ExecutionPolicy Bypass -File scripts\check_repo.ps1
 ```
-
-All config in `config\config.yaml`. Profile overrides in `config\profiles\`. Decisions log at `docs\DECISIONS.md`.

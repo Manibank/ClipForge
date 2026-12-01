@@ -76,15 +76,9 @@ def compute_source_id(file_path: Path) -> str:
 
 
 def _find_ffmpeg_bin(cfg: ClipForgeConfig, name: str) -> str:
-    bin_dir = resolve(cfg.paths.bin) / "ffmpeg"
-    for cand in [bin_dir / f"{name}.exe", bin_dir / name]:
-        if cand.exists():
-            return str(cand)
-    # Check system PATH
-    sys_path = shutil.which(name)
-    if sys_path:
-        return sys_path
-    return name
+    from clipforge.config import find_tool_bin
+    found = find_tool_bin(cfg, tools_subdir="ffmpeg", bin_subdir="ffmpeg", names=[f"{name}.exe", name])
+    return str(found) if found else name
 
 
 def probe_file(file_path: Path, cfg: ClipForgeConfig) -> SourceMetadata:

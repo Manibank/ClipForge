@@ -1,9 +1,7 @@
-# Virtual environment
+# Virtual environment & Python
 .venv/
 venv/
 ENV/
-
-# Python
 __pycache__/
 *.py[cod]
 *$py.class
@@ -12,27 +10,36 @@ dist/
 build/
 .pytest_cache/
 
-# Binaries and downloaded models
+# Provisioned tools & binaries (downloaded by scripts/bootstrap.ps1)
+tools/
 bin/
+
+# Model weights (downloaded by scripts/bootstrap.ps1 per models/manifest.json)
+models/**/*.gguf
+models/**/*.bin
+models/**/*.safetensors
+models/**/*.onnx
 models/qwen/
 models/whisper/
-*.gguf
-*.bin
-*.exe
-*.dll
+!models/manifest.json
+!models/manifest.yaml
+!models/.gitkeep
 
-# Runtime caches and temporary files
+# Secrets (only .env.example is committed)
+.env
+*.local.yaml
+
+# Runtime caches, outputs, projects, and logs
 cache/
 cache/tmp/
+projects/
+!projects/.gitkeep
 logs/
 *.log
 *.jsonl
-
-# User projects and output renders
-projects/
 eval/reports/
 
-# OS / Editor files
+# OS / Editor
 .DS_Store
 Thumbs.db
 .vscode/

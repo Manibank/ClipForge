@@ -12,6 +12,7 @@ paths:
   tmp: cache/tmp
   logs: logs
   bin: bin
+  tools: tools                   # Provisioned binaries (ffmpeg, llama.cpp, whisper.cpp, python)
   models: models
   eval: eval
   assets: assets

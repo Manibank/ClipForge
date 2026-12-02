@@ -100,7 +100,7 @@ def check_ffmpeg(cfg: ClipForgeConfig) -> List[CheckResult]:
             name="ffprobe binary",
             status=PASS if rc == 0 else FAIL,
             detail=out.splitlines()[0] if rc == 0 and out.splitlines() else err[:80],
-            fix="Run `python -m clipforge repair` to re-download ffmpeg",
+            fix="" if rc == 0 else "Run `python -m clipforge repair` to re-download ffmpeg",
         ))
     else:
         results.append(CheckResult(
@@ -559,7 +559,7 @@ def smoke_qwen_text_vision_and_tools(cfg: ClipForgeConfig, profile_name: str) ->
         )]
 
     try:
-        client = LLMClient(mgr.base_url, timeout_s=60)
+        client = LLMClient(mgr.base_url, timeout_s=120)
 
         # 1. Text prompt
         t1 = time.monotonic()

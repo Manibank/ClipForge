@@ -309,13 +309,17 @@ def verify_ffmpeg_and_probe_amf(cfg: ClipForgeConfig) -> str:
     return chosen
 
 
-def verify_llama_or_fallback(manifest: Dict[str, Any], cfg: ClipForgeConfig) -> str:
-    """Verify llama-server binary runs; if Vulkan build fails, install CPU fallback."""
+def verify_llama_or_fallback(manifest: Dict[str, Any], cfg: ClipForgeConfig, profile_name: str = "laptop_cpu") -> str:
+    """Verify llama-server binary runs with usable backend; fall back to CPU build if Vulkan fails or CPU profile active."""
     llama_dir = resolve(cfg.paths.tools) / "llama.cpp"
     srv = llama_dir / "llama-server.exe"
     tmp_dir = resolve(cfg.disk.temp_dir)
 
     vulkan_item = next((i for i in manifest["items"] if i["id"] == "llama_cpp_vulkan"), None)
+    marker = llama_dir / ".verified.sha256"
+    cpu_sha = (vulkan_item.get("fallback", {}).get("sha256") or "").lower() if vulkan_item else ""
+    already_cpu = marker.exists() and marker.read_text(encoding="utf-8").strip().lower() == cpu_sha
+
     ok = False
     if srv.exists():
         try:
@@ -326,16 +330,31 @@ def verify_llama_or_fallback(manifest: Dict[str, Any], cfg: ClipForgeConfig) -> 
                 timeout=15,
                 cwd=str(llama_dir),
             )
-            ok = r.returncode == 0
+            if r.returncode == 0:
+                if profile_name == "laptop_cpu" and not already_cpu:
+                    # On CPU-only profile (e.g. Intel iGPU), Vulkan mmproj buffer allocation can OOM; use CPU build
+                    ok = False
+                elif profile_name != "laptop_cpu":
+                    dev_r = subprocess.run(
+                        [str(srv), "--list-devices"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        cwd=str(llama_dir),
+                    )
+                    ok = "Vulkan" in (dev_r.stdout + dev_r.stderr)
+                else:
+                    ok = True
         except Exception:
             ok = False
 
     if ok:
-        console.print("[green]✓[/green] llama.cpp server verified")
-        return "vulkan"
+        mode_lbl = "cpu" if already_cpu else "vulkan"
+        console.print(f"[green]✓[/green] llama.cpp server verified ({mode_lbl})")
+        return mode_lbl
 
     if vulkan_item and vulkan_item.get("fallback"):
-        console.print("[yellow]Vulkan llama.cpp failed verification; falling back to CPU build...[/yellow]")
+        console.print("[yellow]Using llama.cpp CPU fallback build for current hardware...[/yellow]")
         fb = dict(vulkan_item["fallback"])
         fb["kind"] = "binary_zip"
         _provision_item(fb, tmp_dir)
@@ -356,7 +375,7 @@ def provision_all(repair: bool = False) -> None:
     if not pending:
         console.print("[green]✓[/green] All models and binaries verified in manifest.")
         verify_ffmpeg_and_probe_amf(cfg)
-        verify_llama_or_fallback(manifest, cfg)
+        verify_llama_or_fallback(manifest, cfg, profile_name)
         return
 
     total_bytes = sum(int(it.get("size") or 0) for it in pending)
@@ -384,7 +403,7 @@ def provision_all(repair: bool = False) -> None:
         _provision_item(it, tmp_dir)
 
     verify_ffmpeg_and_probe_amf(cfg)
-    verify_llama_or_fallback(manifest, cfg)
+    verify_llama_or_fallback(manifest, cfg, profile_name)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

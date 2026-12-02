@@ -12,7 +12,7 @@ models:
     file_pattern: "mmproj*.gguf"
     path: "qwen/mmproj-Qwen3.5-4B-Q8_0.gguf"
     expected_size_gb: 0.34
-    sha256: "5a5ba634d46d9888599963bfc52194eadf099e1efdbee46d71957d911cf62654"
+    sha256: "5a5ba634d46f9888599963bfc52194eadf099e1efdbee46d71957d911cf62654"
 
   whisper_large_v3_turbo:
     repo: "ggerganov/whisper.cpp"

@@ -275,7 +275,12 @@ class ChatSession:
         registry = None
         if proj:
             from clipforge.tools.registry import ToolRegistry
-            registry = ToolRegistry(resolve(self.cfg.paths.projects) / proj, cfg=self.cfg, profile_name=self.profile_name)
+            registry = ToolRegistry(
+                resolve(self.cfg.paths.projects) / proj,
+                cfg=self.cfg,
+                profile_name=self.profile_name,
+                llm_client=client,
+            )
             tools = registry.get_definitions()
 
         sys_prompt = build_chat_system_prompt(self.cfg, self.profile_name, proj, user_query=text)

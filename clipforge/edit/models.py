@@ -56,6 +56,41 @@ class ColorSpec(BaseModel):
     saturation: float = 1.0
 
 
+class CutSegment(BaseModel):
+    """A piece of the source kept in the edit (absolute source seconds)."""
+    start: float
+    end: float
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+
+
+class ZoomKeyframe(BaseModel):
+    """Relative clip time inside the output (seconds) plus focus point."""
+    t: float = 0.0
+    zoom: float = Field(default=1.0, ge=1.0, le=2.0)
+    x: float = Field(default=0.5, ge=0.0, le=1.0)
+    y: float = Field(default=0.5, ge=0.0, le=1.0)
+    hold_s: float = Field(default=0.8, ge=0.1, le=8.0)
+
+
+class TransitionSpec(BaseModel):
+    kind: Literal["cut", "fade", "quick_zoom"] = "cut"
+    duration_s: float = Field(default=0.2, ge=0.0, le=1.0)
+
+
+class AudioSpec(BaseModel):
+    loudnorm: bool = True
+    ducking: bool = False
+    lufs: float = -16.0
+
+
+class OutputSpec(BaseModel):
+    width: int = 1080
+    height: int = 1920
+    fps: int = 30
+    preset: str = "veryfast"
+    crf: int = 18
+
+
 class EditSpec(BaseModel):
     clip_id: str
     source_id: str
@@ -69,6 +104,22 @@ class EditSpec(BaseModel):
     overlays: List[OverlayItem] = Field(default_factory=list)
     speed: float = 1.0
     color: ColorSpec = Field(default_factory=ColorSpec)
+    # Phase C editing toolkit
+    segments: List[CutSegment] = Field(default_factory=list)
+    zoom_keyframes: List[ZoomKeyframe] = Field(default_factory=list)
+    transition: TransitionSpec = Field(default_factory=TransitionSpec)
+    fade_in_s: float = 0.0
+    fade_out_s: float = 0.0
+    audio: AudioSpec = Field(default_factory=AudioSpec)
+    output: OutputSpec = Field(default_factory=OutputSpec)
+    watermark_path: Optional[str] = None
+    preset: Optional[str] = None
+
+    def effective_segments(self) -> List[CutSegment]:
+        """Return explicit segments, or one segment covering the whole clip."""
+        if self.segments:
+            return [s for s in self.segments if s.end > s.start]
+        return [CutSegment(start=self.start, end=self.end, speed=max(0.5, min(2.0, self.speed)))]
 
 
 class EditHistoryManager:

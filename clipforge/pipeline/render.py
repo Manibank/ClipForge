@@ -47,6 +47,37 @@ def _facecam_rect_tuple(facecam_region: Optional[Any]) -> Optional[Tuple[float, 
         return None
 
 
+def _zoom_filter(spec: EditSpec, out_w: int, out_h: int, fps: int) -> str:
+    """Smooth eased punch-in around the first keyframe (and quick_zoom transitions)."""
+    keyframes = [k for k in spec.zoom_keyframes if k.zoom > 1.001]
+    if not keyframes and spec.transition.kind == "quick_zoom":
+        from clipforge.edit.models import ZoomKeyframe
+        keyframes = [ZoomKeyframe(t=0.0, zoom=1.15, hold_s=0.5)]
+    if not keyframes:
+        return ""
+    k = keyframes[0]
+    hold = max(0.2, float(k.hold_s))
+    t0 = max(0.0, float(k.t) - hold / 2.0)
+    t1 = t0 + hold
+    span = max(0.1, t1 - t0)
+    expr = (
+        f"if(between(in_time,{t0:.3f},{t1:.3f}),"
+        f"1+({k.zoom:.3f}-1)*sin(PI*(in_time-{t0:.3f})/{span:.3f}),1)"
+    )
+    return (
+        f"zoompan=z='{expr}':x='(iw-iw/zoom)*{k.x:.3f}':y='(ih-ih/zoom)*{k.y:.3f}'"
+        f":d=1:s={out_w}x{out_h}:fps={fps}"
+    )
+
+
+def _overlay_fontfile() -> str:
+    """Windows font path for drawtext (empty when none is available)."""
+    for candidate in ("C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"):
+        if Path(candidate).exists():
+            return candidate
+    return ""
+
+
 def _corner_overlay_xy(corner: str) -> Tuple[str, str]:
     if corner == "top_left":
         return "40", "40"
@@ -66,11 +97,14 @@ def build_filter_graph(
     facecam_region: Optional[Any] = None,
     output_w: Optional[int] = None,
     output_h: Optional[int] = None,
+    source_label: str = "[0:v]",
+    clip_duration: Optional[float] = None,
 ) -> Tuple[str, str]:
     """Build the ffmpeg -filter_complex string for 9:16 reframing, overlays, and captions."""
     filters: List[str] = []
-    out_w = int(output_w or cfg.ffmpeg.output_width)  # 1080
-    out_h = int(output_h or cfg.ffmpeg.output_height)  # 1920
+    out_w = int(output_w or spec.output.width or cfg.ffmpeg.output_width)  # 1080
+    out_h = int(output_h or spec.output.height or cfg.ffmpeg.output_height)  # 1920
+    fps = int(spec.output.fps or cfg.ffmpeg.fps)
 
     mode = spec.layout.mode
     if mode == "auto":
@@ -89,14 +123,14 @@ def build_filter_graph(
         scaled_w = int(source_width * (out_h / max(1, source_height)) * zoom)
         scaled_h = int(out_h * zoom)
         crop_x_expr = f"(in_w-{out_w})*{spec.layout.crop_x}"
-        v_filter = f"[0:v]scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:{crop_x_expr}:(in_h-{out_h})/2[base]"
+        v_filter = f"{source_label}scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:{crop_x_expr}:(in_h-{out_h})/2[base]"
         filters.append(v_filter)
         cur_v = "[base]"
 
     elif mode == "blurfill":
         # Background: blurred scaled to fill, Foreground: letterboxed gameplay.
         v_filter = (
-            f"[0:v]split=2[fg][bg];"
+            f"{source_label}split=2[fg][bg];"
             f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},boxblur=20:5[bgblur];"
             f"[fg]scale={out_w}:-1[fgfit];"
             f"[bgblur][fgfit]overlay=(W-w)/2:(H-h)/2[base]"
@@ -111,7 +145,7 @@ def build_filter_graph(
         top_h = int(out_h * face_ratio)
         bot_h = out_h - top_h
         v_filter = (
-            f"[0:v]split=2[fc_src][gp_src];"
+            f"{source_label}split=2[fc_src][gp_src];"
             f"[fc_src]crop=iw*{fw:.4f}:ih*{fh:.4f}:iw*{fx:.4f}:ih*{fy:.4f},"
             f"scale={out_w}:{top_h}:force_original_aspect_ratio=increase,crop={out_w}:{top_h}[fc];"
             f"[gp_src]scale={out_w}:{bot_h}:force_original_aspect_ratio=increase,crop={out_w}:{bot_h}[gp];"
@@ -127,7 +161,7 @@ def build_filter_graph(
         corner = getattr(cfg.layout, "facecam_corner", "top_right")
         x_expr, y_expr = _corner_overlay_xy(corner)
         v_filter = (
-            f"[0:v]split=2[bg_src][fc_src];"
+            f"{source_label}split=2[bg_src][fc_src];"
             f"[bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}[base];"
             f"[fc_src]crop=iw*{fw:.4f}:ih*{fh:.4f}:iw*{fx:.4f}:ih*{fy:.4f},"
             f"scale={pip_w}:-1,pad=iw+8:ih+8:4:4:color=white[fc];"
@@ -140,7 +174,7 @@ def build_filter_graph(
         top_h = int(out_h * 0.6)
         bot_h = out_h - top_h
         v_filter = (
-            f"[0:v]split=2[top_in][bot_in];"
+            f"{source_label}split=2[top_in][bot_in];"
             f"[top_in]scale=-1:{top_h},crop={out_w}:{top_h}[top];"
             f"[bot_in]scale=-1:{bot_h},crop={out_w}:{bot_h}[bot];"
             f"[top][bot]vstack[base]"
@@ -152,7 +186,7 @@ def build_filter_graph(
         # Default center crop
         scaled_w = int(source_width * (out_h / max(1, source_height)) * zoom)
         scaled_h = int(out_h * zoom)
-        filters.append(f"[0:v]scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:(in_w-{out_w})/2:(in_h-{out_h})/2[base]")
+        filters.append(f"{source_label}scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:(in_w-{out_w})/2:(in_h-{out_h})/2[base]")
         cur_v = "[base]"
 
     # Color adjustments
@@ -163,6 +197,12 @@ def build_filter_graph(
         )
         cur_v = next_v
 
+    # Eased punch-in zoom before captions so text stays crisp.
+    zoom_filter = _zoom_filter(spec, out_w, out_h, fps)
+    if zoom_filter:
+        filters.append(f"{cur_v}{zoom_filter}[zoomed]")
+        cur_v = "[zoomed]"
+
     # ASS Captions burn-in (libass via the dedicated ass filter)
     if spec.captions.enabled and ass_path and ass_path.exists():
         escaped_ass = escape_ffmpeg_filter_path(ass_path)
@@ -170,19 +210,102 @@ def build_filter_graph(
         filters.append(f"{cur_v}ass=filename='{escaped_ass}'{next_v}")
         cur_v = next_v
 
-    # Overlays
+    # Timed text overlays (title/hook lines at the top, callouts elsewhere)
+    dur = float(clip_duration or (spec.end - spec.start) or 1.0)
     for idx, ov in enumerate(spec.overlays):
         if ov.kind == "text" and ov.text:
             next_v = f"[ov_{idx}]"
-            x_pos = "(w-tw)/2" if ov.position in ("center", "lower_third") else "50"
-            y_pos = "h-th-200" if ov.position == "lower_third" else "100"
-            clean_text = ov.text.replace("'", "").replace(":", "")
+            x_pos = "(w-tw)/2" if ov.position in ("center", "lower_third", "top_left", "top_right") else "50"
+            if ov.position == "lower_third":
+                y_pos = "h-th-260"
+            elif ov.position in ("top_left", "top_right"):
+                y_pos = "140"
+            else:
+                y_pos = "100"
+            size = max(20, int(out_h * max(1, ov.size_pct) / 100.0 / 2))
+            start = max(0.0, float(ov.start or 0.0))
+            end = min(dur, float(ov.end)) if ov.end is not None else dur
+            clean_text = ov.text.replace("\\", "").replace("'", "").replace(":", "").replace("%", "")
+            fontfile = _overlay_fontfile()
+            font_part = f":fontfile='{fontfile.replace(':', chr(92) + ':')}'" if fontfile else ""
             filters.append(
-                f"{cur_v}drawtext=text='{clean_text}':fontsize=48:fontcolor=white:x={x_pos}:y={y_pos}:box=1:boxcolor=black@0.5{next_v}"
+                f"{cur_v}drawtext=text='{clean_text}'{font_part}:fontsize={size}:fontcolor=white@"
+                f"{max(0.0, min(1.0, ov.opacity)):.2f}:x={x_pos}:y={y_pos}:box=1:boxcolor=black@0.45"
+                f":enable='between(t,{start:.3f},{max(start + 0.1, end):.3f})'{next_v}"
             )
             cur_v = next_v
 
+    # Global fades / transition polish
+    fade_in = max(0.0, float(spec.fade_in_s))
+    fade_out = max(0.0, float(spec.fade_out_s))
+    if spec.transition.kind == "fade" and fade_in == 0.0:
+        fade_in = min(0.35, max(0.0, spec.transition.duration_s))
+    if fade_in > 0:
+        filters.append(f"{cur_v}fade=t=in:st=0:d={min(fade_in, max(0.1, dur)):.3f}[fadein]")
+        cur_v = "[fadein]"
+    if fade_out > 0:
+        start = max(0.0, dur - fade_out)
+        filters.append(f"{cur_v}fade=t=out:st={start:.3f}:d={min(fade_out, max(0.1, dur)):.3f}[fadeout]")
+        cur_v = "[fadeout]"
+
     return ";".join(filters), cur_v
+
+
+def build_segment_graph(spec: EditSpec) -> Tuple[List[str], str, Optional[str], float]:
+    """
+    Build trim/speed filters for multi-cut edits.
+    Returns (filters, video_label, audio_label, output_duration).
+    A single implicit segment is handled by the outer -ss/-t input trim.
+    """
+    segments = spec.effective_segments()
+    duration = sum(
+        max(0.0, s.end - s.start) / max(0.5, min(2.0, float(s.speed)))
+        for s in segments
+    )
+    if not spec.segments:
+        return [], "[0:v]", None, max(0.1, duration)
+
+    filters: List[str] = []
+    pairs: List[str] = []
+    for i, seg in enumerate(segments):
+        speed = max(0.5, min(2.0, float(seg.speed)))
+        filters.append(
+            f"[0:v]trim=start={seg.start:.3f}:end={seg.end:.3f},"
+            f"setpts=(PTS-STARTPTS)/{speed:.4f}[v{i}]"
+        )
+        filters.append(
+            f"[0:a]atrim=start={seg.start:.3f}:end={seg.end:.3f},"
+            f"asetpts=PTS-STARTPTS,atempo={speed:.4f}[a{i}]"
+        )
+        pairs.append(f"[v{i}][a{i}]")
+    filters.append("".join(pairs) + f"concat=n={len(segments)}:v=1:a=1[vcat][acat]")
+    return filters, "[vcat]", "[acat]", max(0.1, duration)
+
+
+def build_audio_filter(spec: EditSpec, source_label: Optional[str], clip_duration: float) -> Tuple[List[str], Optional[str]]:
+    """Return audio filters (loudnorm/ducking/speed) and the mapped audio label."""
+    filters: List[str] = []
+    label = source_label
+    if source_label is None:
+        if abs(float(spec.speed) - 1.0) > 1e-3:
+            speed = max(0.5, min(2.0, float(spec.speed)))
+            filters.append(f"[0:a]atempo={speed:.4f}[asped]")
+            label = "[asped]"
+        else:
+            label = "[0:a]"
+    if spec.audio.loudnorm:
+        filters.append(
+            f"{label}loudnorm=I={float(spec.audio.lufs):.1f}:TP=-1.5:LRA=11[anorm]"
+        )
+        label = "[anorm]"
+    if spec.audio.ducking:
+        filters.append(
+            f"{label}acompressor=threshold=-18dB:ratio=3:attack=20:release=250[aduck]"
+        )
+        label = "[aduck]"
+    if not filters:
+        return [], (source_label if source_label else None)
+    return filters, label
 
 
 def build_ffmpeg_render_args(
@@ -204,23 +327,52 @@ def build_ffmpeg_render_args(
     Construct command list:
     [ffmpeg, -ss, ..., -to, ..., -i, source, -filter_complex, ..., -c:v, encoder, ..., output]
     """
-    clip_dur = spec.end - spec.start
+    source_dur = max(0.1, float(spec.end - spec.start))
+    seg_filters, src_v, src_a, out_dur = build_segment_graph(spec)
+    pre_filters: List[str] = list(seg_filters)
+
+    # Global speed (single implicit segment) is applied before the layout.
+    if not spec.segments and abs(float(spec.speed) - 1.0) > 1e-3:
+        speed = max(0.5, min(2.0, float(spec.speed)))
+        pre_filters.append(f"[0:v]setpts=PTS/{speed:.4f}[sped]")
+        src_v = "[sped]"
+        out_dur = source_dur / speed
+
     filter_graph, out_v = build_filter_graph(
         spec, ass_path, cfg, source_width, source_height,
         facecam_region=facecam_region, output_w=output_w, output_h=output_h,
+        source_label=src_v, clip_duration=out_dur,
     )
+    ydl_w = int(output_w or spec.output.width or cfg.ffmpeg.output_width)
+    ydl_h = int(output_h or spec.output.height or cfg.ffmpeg.output_height)
+    ydl_fps = int(spec.output.fps or cfg.ffmpeg.fps)
 
-    cmd = [
-        ffmpeg_bin,
-        "-y",
-        "-ss", str(spec.start),
-        "-t", str(clip_dur),
-        "-i", str(source_path),
-        "-filter_complex", filter_graph,
+    audio_filters, audio_label = build_audio_filter(spec, src_a, out_dur)
+    full_graph = ";".join([f for f in pre_filters if f] + [filter_graph] + [f for f in audio_filters if f])
+
+    input_args = [str(source_path)]
+    if spec.watermark_path and Path(spec.watermark_path).exists():
+        input_args.append(str(spec.watermark_path))
+        full_graph += (
+            f";[1:v]scale=iw*0.14:-1[wm];"
+            f"{out_v}[wm]overlay=W-w-32:H-h-32[wmout]"
+        )
+        out_v = "[wmout]"
+
+    cmd = [ffmpeg_bin, "-y"]
+    if spec.segments:
+        # Trim filters use absolute source timestamps, so read the whole input.
+        cmd += ["-i", input_args[0]]
+    else:
+        cmd += ["-ss", str(spec.start), "-t", str(source_dur), "-i", input_args[0]]
+    for extra in input_args[1:]:
+        cmd += ["-i", extra]
+    cmd += [
+        "-filter_complex", full_graph,
         "-map", out_v,
-        "-map", "0:a?",
+        "-map", audio_label or "0:a?",
         "-fps_mode", "cfr",
-        "-r", str(cfg.ffmpeg.fps),
+        "-r", str(ydl_fps),
         "-c:a", cfg.ffmpeg.audio.codec,
         "-b:a", cfg.ffmpeg.audio.bitrate,
         "-ar", str(cfg.ffmpeg.audio.rate),
@@ -278,6 +430,51 @@ def _load_transcript_words(source_path: Path, work_dir: Optional[Path] = None) -
         return []
 
 
+def remap_words_for_edit(words: List[Any], spec: EditSpec) -> Tuple[List[Any], float]:
+    """Map absolute Whisper words onto output time after cuts and speed changes."""
+    from clipforge.pipeline.transcribe import WordItem
+
+    out: List[Any] = []
+    if spec.segments:
+        offset = 0.0
+        for seg in spec.segments:
+            seg_dur = max(0.0, seg.end - seg.start)
+            speed = max(0.5, min(2.0, float(seg.speed)))
+            for w in words:
+                if w.end <= seg.start or w.start >= seg.end:
+                    continue
+                ws = max(seg.start, float(w.start))
+                we = min(seg.end, float(w.end))
+                if we <= ws:
+                    continue
+                out.append(WordItem(
+                    word=w.word,
+                    start=offset + (ws - seg.start) / speed,
+                    end=offset + (we - seg.start) / speed,
+                    confidence=w.confidence,
+                ))
+            offset += seg_dur / speed
+        return out, max(0.1, offset)
+
+    speed = max(0.5, min(2.0, float(spec.speed)))
+    start = float(spec.start)
+    end = float(spec.end)
+    for w in words:
+        if w.end <= start or w.start >= end:
+            continue
+        ws = max(start, float(w.start))
+        we = min(end, float(w.end))
+        if we <= ws:
+            continue
+        out.append(WordItem(
+            word=w.word,
+            start=(ws - start) / speed,
+            end=(we - start) / speed,
+            confidence=w.confidence,
+        ))
+    return out, max(0.1, (end - start) / speed)
+
+
 def prepare_caption_file(
     source_path: Path,
     spec: EditSpec,
@@ -292,6 +489,10 @@ def prepare_caption_file(
     if not words:
         log.info("No word timestamps for %s; captions skipped", spec.clip_id)
         return None
+    words, caption_dur = remap_words_for_edit(words, spec)
+    if not words:
+        log.info("No words inside the kept segments for %s; captions skipped", spec.clip_id)
+        return None
     from clipforge.pipeline.captions import generate_ass_file
 
     style = getattr(cfg.captions, "style", None) or spec.captions.preset or "bold_yellow"
@@ -305,8 +506,8 @@ def prepare_caption_file(
     ass_path = tmp_dir / f"{spec.clip_id}_v{spec.version}_captions.ass"
     return generate_ass_file(
         words=words,
-        clip_start=spec.start,
-        clip_end=spec.end,
+        clip_start=0.0,
+        clip_end=caption_dur,
         output_ass=ass_path,
         preset_name=style,
         size_pct=spec.captions.size_pct,
@@ -380,7 +581,12 @@ def render_clip(
 
     success = False
     last_err = ""
-    clip_dur = max(1.0, float(spec.end - spec.start))
+    segments = spec.effective_segments()
+    clip_dur = max(
+        0.1,
+        sum((s.end - s.start) / max(0.5, min(2.0, s.speed)) for s in segments)
+        if spec.segments else float(spec.end - spec.start) / max(0.5, min(2.0, spec.speed)),
+    )
     timeout_s = max(120, int(8 * clip_dur))
 
     from clipforge.pipeline.timings import (

@@ -48,6 +48,8 @@ class CommandHandler:
             "/rate": self._cmd_rate,
             "/label": self._cmd_label,
             "/calibrate": self._cmd_calibrate,
+            "/edit": self._cmd_edit,
+            "/autoedit": self._cmd_autoedit,
             "/cancel": self._cmd_cancel,
             "/reset": self._cmd_reset,
         }
@@ -528,6 +530,72 @@ class CommandHandler:
             console.print(f"[green]Redone! Current version is v{redone.version}[/green]")
         else:
             console.print("[yellow]Nothing to redo.[/yellow]")
+
+    def _cmd_autoedit(self, args: List[str]) -> None:
+        self._cmd_edit(args, force_preset=True)
+
+    def _cmd_edit(self, args: List[str], force_preset: bool = False) -> None:
+        """Apply a Qwen-edited EditSpec, or a rule-based preset when no text is given."""
+        if not args:
+            console.print("[red]Usage:[/red] /edit <clip_id> [free-text edit]  (or /autoedit <clip_id>)")
+            return
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        import json as _json
+        from clipforge.edit.models import EditHistoryManager, EditSpec
+        from clipforge.edit.presets import apply_preset, choose_preset, edit_with_llm
+        from clipforge.pipeline.manager import PipelineManager
+
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
+        mgr = EditHistoryManager(pm.proj_dir / "clips")
+        clip_id = args[0]
+        spec = mgr.get_current_spec(clip_id)
+        cand = next((c for c in pm.get_candidates() if c.id == clip_id), None)
+        if spec is None:
+            if cand is None:
+                console.print(f"[red]Unknown clip:[/red] {clip_id}")
+                return
+            spec = EditSpec(
+                clip_id=cand.id, source_id=cand.source_id,
+                start=cand.start, end=cand.end, type=cand.suggested_type,  # type: ignore[arg-type]
+            )
+        instruction = " ".join(args[1:]).strip()
+        transcript_text = ""
+        tx = pm.work_dir / spec.source_id / "transcript.json"
+        if tx.exists():
+            data = _json.loads(tx.read_text(encoding="utf-8"))
+            transcript_text = " ".join(s.get("text", "") for s in data.get("segments", []))
+
+        client = None
+        llm_manager = self.state.get("llm_manager")
+        try:
+            if llm_manager and llm_manager.is_running():
+                from clipforge.llm.client import LLMClient
+                client = LLMClient(llm_manager.base_url, timeout_s=self.cfg.llm.request_timeout_s)
+        except Exception as e:
+            log.warning("Edit LLM unavailable: %s", e)
+
+        edited, source = edit_with_llm(
+            spec, instruction, client, self.cfg, transcript_text=transcript_text,
+            primary_emotion=getattr(cand, "primary_emotion", None) if cand else None,
+            humor_type=getattr(cand, "humor_type", None) if cand else None,
+        )
+        if force_preset:
+            preset = choose_preset(
+                getattr(cand, "clip_category", None) if cand else None,
+                getattr(cand, "suggested_type", None) if cand else spec.type,
+            )
+            edited = apply_preset(spec, preset)
+            source = "preset"
+        mgr.save_spec(edited)
+        console.print(
+            f"[green]Edited {clip_id}[/green] via {source}: "
+            f"layout={edited.layout.mode}, captions={edited.captions.preset}, "
+            f"zoom={len(edited.zoom_keyframes)}, segments={len(edited.segments)}, v{edited.version}"
+        )
+        console.print("[dim]Render with /preview or /render (full 1080x1920).[/dim]")
 
     def _cmd_label(self, args: List[str]) -> None:
         """Store a human correction for a clip's emotion or humor label."""

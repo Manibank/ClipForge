@@ -95,13 +95,29 @@ class IngestSourceArgs(BaseModel):
     copy_source: bool = False
 
 
+class EditClipArgs(BaseModel):
+    clip_id: str
+    instruction: str = Field(
+        default="",
+        description="Free-text edit direction, e.g. 'punch in on the kill and add a hook title'",
+    )
+    auto: bool = Field(default=False, description="Use a rule-based preset instead of free text")
+
+
 class ToolRegistry:
-    def __init__(self, proj_dir: Path, cfg: Optional[Any] = None, profile_name: str = "laptop_cpu") -> None:
+    def __init__(
+        self,
+        proj_dir: Path,
+        cfg: Optional[Any] = None,
+        profile_name: str = "laptop_cpu",
+        llm_client: Optional[Any] = None,
+    ) -> None:
         self.proj_dir = proj_dir
         self.clips_dir = proj_dir / "clips"
         self.history_mgr = EditHistoryManager(self.clips_dir)
         self.cfg = cfg
         self.profile_name = profile_name
+        self.llm_client = llm_client
 
     def get_definitions(self) -> List[Dict[str, Any]]:
         """Return OpenAI-compatible tools schema."""
@@ -200,6 +216,14 @@ class ToolRegistry:
                     "name": "ingest_source",
                     "description": "Ingest a local video file or URL (YouTube/Twitch/etc.) into the current project. Use when the user asks to download/import a video.",
                     "parameters": IngestSourceArgs.model_json_schema(),
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "edit_clip",
+                    "description": "Apply a Qwen-directed or automatic edit to a clip and save a new EditSpec version (layout, zoom, cuts, captions, fades).",
+                    "parameters": EditClipArgs.model_json_schema(),
                 },
             },
         ]
@@ -391,6 +415,70 @@ class ToolRegistry:
                     + ")"
                 )
                 return True, res, msg
+
+            elif tool_name == "edit_clip":
+                args = EditClipArgs.model_validate(arguments)
+                from clipforge.edit.presets import apply_preset, choose_preset, edit_with_llm
+
+                spec = self.history_mgr.get_current_spec(args.clip_id)
+                cand = None
+                work_dir = self.proj_dir / "work"
+                for cand_file in (work_dir.glob("*/candidates.json") if work_dir.exists() else []):
+                    try:
+                        for c in json.loads(cand_file.read_text(encoding="utf-8")):
+                            if c.get("id") == args.clip_id:
+                                cand = c
+                                break
+                    except Exception:
+                        continue
+                    if cand:
+                        break
+                if spec is None:
+                    if not cand:
+                        return False, None, f"Unknown clip {args.clip_id}; run /scan first."
+                    spec = EditSpec(
+                        clip_id=cand["id"], source_id=cand.get("source_id", "default"),
+                        start=float(cand.get("start", 0.0)), end=float(cand.get("end", 20.0)),
+                        type=str(cand.get("suggested_type", "funny")),
+                    )
+
+                transcript_text = ""
+                tx = work_dir / spec.source_id / "transcript.json"
+                if tx.exists():
+                    try:
+                        data = json.loads(tx.read_text(encoding="utf-8"))
+                        transcript_text = " ".join(s.get("text", "") for s in data.get("segments", []))
+                    except Exception:
+                        transcript_text = ""
+
+                if args.auto or not args.instruction.strip():
+                    preset = choose_preset(None, spec.type)
+                    if cand:
+                        preset = choose_preset(cand.get("clip_category"), cand.get("suggested_type"))
+                    spec = apply_preset(spec, preset)
+                    source = "preset"
+                else:
+                    spec, source = edit_with_llm(
+                        spec, args.instruction, self.llm_client, self.cfg,
+                        transcript_text=transcript_text,
+                        primary_emotion=(cand or {}).get("primary_emotion"),
+                        humor_type=(cand or {}).get("humor_type"),
+                    )
+                self.history_mgr.save_spec(spec)
+                res = {
+                    "clip_id": spec.clip_id,
+                    "source": source,
+                    "version": spec.version,
+                    "layout": spec.layout.mode,
+                    "captions": spec.captions.preset,
+                    "segments": len(spec.segments),
+                    "zoom_keyframes": len(spec.zoom_keyframes),
+                }
+                log_tool_call(tool_name, arguments, res, ok=True)
+                return True, res, (
+                    f"Edited {spec.clip_id} ({source}): layout={spec.layout.mode}, "
+                    f"captions={spec.captions.preset}, v{spec.version}. Use /render to export."
+                )
 
             else:
                 err = f"Unknown tool: {tool_name}"

@@ -272,13 +272,37 @@ class Transcriber:
         return max(1, (os.cpu_count() or 4) // w)
 
     def effective_workers(self) -> int:
-        """Requested workers, reduced when free RAM is tight."""
+        """Requested workers, reduced when free RAM is tight.
+
+        If cfg.whisper.force_workers is set, it overrides the RAM guard entirely.
+        Otherwise, workers are capped by available RAM (minus headroom) per WORKER_RAM_GB.
+        A reason message is logged when the guard reduces the count from the requested value.
+        """
         requested = max(1, int(getattr(self.cfg.whisper, "workers", 4) or 4))
+        force = int(getattr(self.cfg.whisper, "force_workers", None) or 0)
+        if force > 0:
+            # user explicitly forced a worker count; use it regardless of RAM.
+            # still log if it exceeds available RAM for visibility.
+            import math
+            available = _available_ram_gb()
+            if available is not None and force > int((available - RAM_HEADROOM_GB) // WORKER_RAM_GB):
+                log.warning(
+                    "whisper.force_workers=%d exceeds RAM guard (available %.1f GB, needed %.1f GB for %d workers); proceeding anyway",
+                    force, available, force * WORKER_RAM_GB + RAM_HEADROOM_GB, force,
+                )
+            return max(1, force)
+
         available = _available_ram_gb()
         if available is None:
             return requested
         affordable = int((available - RAM_HEADROOM_GB) // WORKER_RAM_GB)
-        return max(1, min(requested, affordable))
+        effective = max(1, min(requested, affordable))
+        if effective < requested:
+            log.info(
+                "RAM guard reduced whisper workers from %d to %d (available %.1f GB, %.1f GB per worker + %.1f GB headroom)",
+                requested, effective, available, WORKER_RAM_GB, RAM_HEADROOM_GB,
+            )
+        return effective
 
     def worker_plan(self) -> Dict[str, Any]:
         workers = self.effective_workers()

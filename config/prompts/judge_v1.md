@@ -9,6 +9,7 @@ You are ClipForge's clip judge. Analyze the candidate clip and return a ClipJudg
 - `start` and `end` are seconds (float) within the source; the duration must fit the type's range
 - Scores are integers 0–10. Do NOT compute `overall`; Python computes it from rubric weights
 - `needs_frames`: set true only if visual context is essential to judge this clip
+- `hook_text`: max 8 words from the transcript payoff line, burned at the top of the frame for the first 2.5 seconds (optional; if empty, no hook is burned). Format: plain words only, no markdown, no quotes.
 - `reason`: one or two sentences maximum; be specific about what makes it clip-worthy or not
 - `primary_emotion` + `emotion_label`: choose from `config/prompts/taxonomy.yaml` (family + one label from it)
 - `intensity`: integer 1–10 for the emotional peak
@@ -42,6 +43,7 @@ You will receive:
   "overall": 0,
   "title": "short working title",
   "reason": "...",
-  "needs_frames": false
+  "needs_frames": false,
+  "hook_text": "clutch play or wombo"
 }
 ```

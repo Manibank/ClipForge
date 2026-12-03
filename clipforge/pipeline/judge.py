@@ -474,6 +474,19 @@ class ClipJudge:
                     return None
                 raw_judgment = parsed
 
+                # Extract hook_text: max 8 words from the transcript payoff/early region
+                hook_words: List[str] = []
+                if raw_judgment and raw_judgment.hook_text == "":
+                    # Try to find engaging words from the transcript excerpt
+                    excerpt = candidate.transcript_excerpt or ""
+                    # Take the first few words that appear early in the clip
+                    # Whisper tokens may be dirty; use clean_words logic conceptually
+                    # Simple approach: take first 8 non-punct words from the excerpt
+                    import re
+                    tokens = re.findall(r"\b[a-zA-Z']+\b", excerpt.lower())
+                    hook_words = tokens[:8]
+                raw_judgment.hook_text = " ".join(hook_words).capitalize()[:56]
+
         validated = validate_and_snap_judgment(
             raw_judgment, transcript, source_dur, self.type_defs, signal_families=families, min_overall=self.min_score
         )

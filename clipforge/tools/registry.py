@@ -71,6 +71,10 @@ class SetCaptionQualityArgs(BaseModel):
     quality: str = Field(..., description="Caption transcription quality: 'best' (caption-grade two-pass) or 'fast' (signal-based transcript)")
 
 
+class SetInspectClipArgs(BaseModel):
+    clip_id: str
+
+
 class AddOverlayArgs(BaseModel):
     clip_id: str
     kind: str = "text"
@@ -266,6 +270,19 @@ class ToolRegistry:
                 log_tool_call(tool_name, arguments, res, ok=True)
                 return True, res, f"Set layout for {args.clip_id} to {args.mode}"
 
+            elif tool_name == "set_layout":
+                args = SetLayoutArgs.model_validate(arguments)
+                spec = self._get_or_create_spec(args.clip_id)
+                spec.layout.mode = args.mode  # type: ignore
+                if args.crop_x is not None:
+                    spec.layout.crop_x = args.crop_x
+                if args.zoom is not None:
+                    spec.layout.zoom = args.zoom
+                self.history_mgr.save_spec(spec)
+                res = {"clip_id": spec.clip_id, "layout": spec.layout.model_dump(), "version": spec.version}
+                log_tool_call(tool_name, arguments, res, ok=True)
+                return True, res, f"Set layout for {args.clip_id} to {args.mode}"
+
             elif tool_name == "set_captions":
                 args = SetCaptionsArgs.model_validate(arguments)
                 spec = self._get_or_create_spec(args.clip_id)
@@ -292,6 +309,70 @@ class ToolRegistry:
                 res = {"quality": self.cfg.captions.quality}
                 log_tool_call(tool_name, arguments, res, ok=True)
                 return True, res, f"Set caption quality to {args.quality}"
+
+            elif tool_name == "inspect_clip":
+                args = SetInspectClipArgs.model_validate(arguments)
+                from clipforge.pipeline.manager import PipelineManager
+                from clipforge.edit.models import EditSpec
+                from clipforge.pipeline.render import render_clip
+                pm = PipelineManager(self.cfg, self.proj_dir.name, profile_name=self.profile_name)
+                # find the clip spec
+                spec = pm.get_current_spec(args.clip_id)
+                if spec is None:
+                    # look in candidates
+                    candidates = pm.get_candidates()
+                    cand = next((c for c in candidates if c.id == args.clip_id), None)
+                    if cand is None:
+                        return False, None, f"Clip {args.clip_id} not found."
+                    spec = EditSpec(clip_id=cand.id, source_id=cand.source_id, start=cand.start, end=cand.end, type=cand.suggested_type)
+                # build inspection data
+                # basic info from spec
+                lines: List[str] = []
+                lines.append(f"Clip ID: {spec.clip_id}")
+                lines.append(f"Source ID: {spec.source_id}")
+                lines.append(f"Version: {spec.version}")
+                lines.append(f"Start: {spec.start:.1f}s, End: {spec.end:.1f}s, Duration: {spec.end - spec.start:.1f}s")
+                lines.append(f"Type: {spec.type}")
+                lines.append(f"Layout mode: {spec.layout.mode}")
+                lines.append(f"Captions preset: {spec.captions.preset}")
+                lines.append(f"Captions enabled: {spec.captions.enabled}")
+                lines.append(f"Speed: {spec.speed}")
+                # try to read metadata
+                meta_file = pm.work_dir / spec.source_id / "metadata.json"
+                if meta_file.exists():
+                    try:
+                        import json as _json
+                        meta = _json.loads(meta_file.read_text(encoding="utf-8"))
+                        vid = meta.get("video", {})
+                        lines.append(f"Video: {vid.get('width', '?')}x{vid.get('height', '?')} {vid.get('codec', '?')}")
+                        lines.append(f"Duration from metadata: {meta.get('duration', '?')}s")
+                    except Exception:
+                        pass
+                # look for facecam
+                from clipforge.pipeline.facecam import load_facecam, facecam_cache_path
+                fc_path = facecam_cache_path(pm.work_dir / spec.source_id)
+                if fc_path.exists():
+                    fc = load_facecam(pm.work_dir / spec.source_id)
+                    if fc:
+                        lines.append(f"Facecam: corner={fc.corner}, rect=({fc.x}, {fc.y}, {fc.w}, {fc.h})")
+                    else:
+                        lines.append("Facecam: none cached")
+                else:
+                    lines.append("Facecam: none cached")
+                # look for recent render
+                renders_dir = pm.proj_dir / "renders"
+                if renders_dir.exists():
+                    rfiles = list(renders_dir.glob(f"{spec.clip_id}_*.mp4"))
+                    if rfiles:
+                        lines.append(f"Last render: {rfiles[0].name}")
+                    else:
+                        lines.append("Last render: none")
+                else:
+                    lines.append("Last render: none")
+                msg = "\n".join(lines)
+                res = {"clip_id": spec.clip_id, "mode": spec.layout.mode, "captions_preset": spec.captions.preset}
+                log_tool_call(tool_name, arguments, res, ok=True)
+                return True, res, msg
 
             elif tool_name == "add_overlay":
                 args = AddOverlayArgs.model_validate(arguments)

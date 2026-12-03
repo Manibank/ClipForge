@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 LayoutMode = Literal[
     "auto", "center_crop", "blur_fit", "blurfill", "stacked", "face_follow",
-    "split", "pip",
+    "split", "pip", "crop_fill",
 ]
 PositionAnchor = Literal["top_left", "top_right", "bottom_left", "bottom_right", "center", "lower_third"]
 

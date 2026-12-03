@@ -1,0 +1,502 @@
+[
+  {
+    "start_time": 0.0,
+    "end_time": 0.19,
+    "value": 1.0
+  },
+  {
+    "start_time": 0.19,
+    "end_time": 0.38,
+    "value": 0.8432959950291268
+  },
+  {
+    "start_time": 0.38,
+    "end_time": 0.57,
+    "value": 0.7601688179861195
+  },
+  {
+    "start_time": 0.57,
+    "end_time": 0.76,
+    "value": 0.7483251574996221
+  },
+  {
+    "start_time": 0.76,
+    "end_time": 0.95,
+    "value": 0.7467854227796237
+  },
+  {
+    "start_time": 0.95,
+    "end_time": 1.14,
+    "value": 0.7294151131111196
+  },
+  {
+    "start_time": 1.14,
+    "end_time": 1.33,
+    "value": 0.6922580036251557
+  },
+  {
+    "start_time": 1.33,
+    "end_time": 1.52,
+    "value": 0.6876150465609473
+  },
+  {
+    "start_time": 1.52,
+    "end_time": 1.71,
+    "value": 0.6855741886228633
+  },
+  {
+    "start_time": 1.71,
+    "end_time": 1.9,
+    "value": 0.6844720959079211
+  },
+  {
+    "start_time": 1.9,
+    "end_time": 2.09,
+    "value": 0.6715500956106946
+  },
+  {
+    "start_time": 2.09,
+    "end_time": 2.28,
+    "value": 0.6450069608621506
+  },
+  {
+    "start_time": 2.28,
+    "end_time": 2.47,
+    "value": 0.6363594323097934
+  },
+  {
+    "start_time": 2.47,
+    "end_time": 2.66,
+    "value": 0.6343931963274226
+  },
+  {
+    "start_time": 2.66,
+    "end_time": 2.85,
+    "value": 0.6278920474646087
+  },
+  {
+    "start_time": 2.85,
+    "end_time": 3.04,
+    "value": 0.6269509700118533
+  },
+  {
+    "start_time": 3.04,
+    "end_time": 3.23,
+    "value": 0.5965529280919712
+  },
+  {
+    "start_time": 3.23,
+    "end_time": 3.42,
+    "value": 0.5828248004703496
+  },
+  {
+    "start_time": 3.42,
+    "end_time": 3.61,
+    "value": 0.576989994141651
+  },
+  {
+    "start_time": 3.61,
+    "end_time": 3.8,
+    "value": 0.5728632948893629
+  },
+  {
+    "start_time": 3.8,
+    "end_time": 3.99,
+    "value": 0.568683414355961
+  },
+  {
+    "start_time": 3.99,
+    "end_time": 4.18,
+    "value": 0.553184539255668
+  },
+  {
+    "start_time": 4.18,
+    "end_time": 4.37,
+    "value": 0.5307654762257602
+  },
+  {
+    "start_time": 4.37,
+    "end_time": 4.56,
+    "value": 0.5249254148297579
+  },
+  {
+    "start_time": 4.56,
+    "end_time": 4.75,
+    "value": 0.5192269249469186
+  },
+  {
+    "start_time": 4.75,
+    "end_time": 4.94,
+    "value": 0.5150011151252819
+  },
+  {
+    "start_time": 4.94,
+    "end_time": 5.13,
+    "value": 0.5573267935071752
+  },
+  {
+    "start_time": 5.13,
+    "end_time": 5.32,
+    "value": 0.5359365675539953
+  },
+  {
+    "start_time": 5.32,
+    "end_time": 5.51,
+    "value": 0.562711976277365
+  },
+  {
+    "start_time": 5.51,
+    "end_time": 5.7,
+    "value": 0.5526670202275948
+  },
+  {
+    "start_time": 5.7,
+    "end_time": 5.89,
+    "value": 0.5480938504571804
+  },
+  {
+    "start_time": 5.89,
+    "end_time": 6.08,
+    "value": 0.5433578787016957
+  },
+  {
+    "start_time": 6.08,
+    "end_time": 6.27,
+    "value": 0.5155849531027283
+  },
+  {
+    "start_time": 6.27,
+    "end_time": 6.46,
+    "value": 0.5040354712838949
+  },
+  {
+    "start_time": 6.46,
+    "end_time": 6.65,
+    "value": 0.4979866786145877
+  },
+  {
+    "start_time": 6.65,
+    "end_time": 6.84,
+    "value": 0.49266424134800463
+  },
+  {
+    "start_time": 6.84,
+    "end_time": 7.03,
+    "value": 0.48658927844352473
+  },
+  {
+    "start_time": 7.03,
+    "end_time": 7.22,
+    "value": 0.4620723925459603
+  },
+  {
+    "start_time": 7.22,
+    "end_time": 7.41,
+    "value": 0.45185391417382037
+  },
+  {
+    "start_time": 7.41,
+    "end_time": 7.6,
+    "value": 0.4468774705385162
+  },
+  {
+    "start_time": 7.6,
+    "end_time": 7.79,
+    "value": 0.44220224736106284
+  },
+  {
+    "start_time": 7.79,
+    "end_time": 7.98,
+    "value": 0.43833725046050154
+  },
+  {
+    "start_time": 7.98,
+    "end_time": 8.17,
+    "value": 0.4259661914194
+  },
+  {
+    "start_time": 8.17,
+    "end_time": 8.36,
+    "value": 0.410527539390408
+  },
+  {
+    "start_time": 8.36,
+    "end_time": 8.55,
+    "value": 0.40543296184211547
+  },
+  {
+    "start_time": 8.55,
+    "end_time": 8.74,
+    "value": 0.4017995032069574
+  },
+  {
+    "start_time": 8.74,
+    "end_time": 8.93,
+    "value": 0.39840178689104544
+  },
+  {
+    "start_time": 8.93,
+    "end_time": 9.12,
+    "value": 0.39085319801324825
+  },
+  {
+    "start_time": 9.12,
+    "end_time": 9.31,
+    "value": 0.37267560490554225
+  },
+  {
+    "start_time": 9.31,
+    "end_time": 9.5,
+    "value": 0.3686751323698903
+  },
+  {
+    "start_time": 9.5,
+    "end_time": 9.69,
+    "value": 0.3638844028131006
+  },
+  {
+    "start_time": 9.69,
+    "end_time": 9.88,
+    "value": 0.3599683266583468
+  },
+  {
+    "start_time": 9.88,
+    "end_time": 10.07,
+    "value": 0.3588431116472681
+  },
+  {
+    "start_time": 10.07,
+    "end_time": 10.26,
+    "value": 0.34012908126919544
+  },
+  {
+    "start_time": 10.26,
+    "end_time": 10.45,
+    "value": 0.3360379062718808
+  },
+  {
+    "start_time": 10.45,
+    "end_time": 10.64,
+    "value": 0.3339522751603689
+  },
+  {
+    "start_time": 10.64,
+    "end_time": 10.83,
+    "value": 0.3480713797893895
+  },
+  {
+    "start_time": 10.83,
+    "end_time": 11.02,
+    "value": 0.3441997615040255
+  },
+  {
+    "start_time": 11.02,
+    "end_time": 11.21,
+    "value": 0.33852565513347554
+  },
+  {
+    "start_time": 11.21,
+    "end_time": 11.4,
+    "value": 0.337934670264496
+  },
+  {
+    "start_time": 11.4,
+    "end_time": 11.59,
+    "value": 0.333508116871856
+  },
+  {
+    "start_time": 11.59,
+    "end_time": 11.78,
+    "value": 0.3306026952609593
+  },
+  {
+    "start_time": 11.78,
+    "end_time": 11.97,
+    "value": 0.3274230642381529
+  },
+  {
+    "start_time": 11.97,
+    "end_time": 12.16,
+    "value": 0.31561576881739756
+  },
+  {
+    "start_time": 12.16,
+    "end_time": 12.35,
+    "value": 0.30455837150088716
+  },
+  {
+    "start_time": 12.35,
+    "end_time": 12.54,
+    "value": 0.30132818673061873
+  },
+  {
+    "start_time": 12.54,
+    "end_time": 12.73,
+    "value": 0.29741694523778445
+  },
+  {
+    "start_time": 12.73,
+    "end_time": 12.92,
+    "value": 0.2938624177135286
+  },
+  {
+    "start_time": 12.92,
+    "end_time": 13.11,
+    "value": 0.29873029165833737
+  },
+  {
+    "start_time": 13.11,
+    "end_time": 13.3,
+    "value": 0.28277727364165445
+  },
+  {
+    "start_time": 13.3,
+    "end_time": 13.49,
+    "value": 0.27686563822897503
+  },
+  {
+    "start_time": 13.49,
+    "end_time": 13.68,
+    "value": 0.2727846580622297
+  },
+  {
+    "start_time": 13.68,
+    "end_time": 13.87,
+    "value": 0.26789219040243933
+  },
+  {
+    "start_time": 13.87,
+    "end_time": 14.06,
+    "value": 0.27038824227037406
+  },
+  {
+    "start_time": 14.06,
+    "end_time": 14.25,
+    "value": 0.24424133959653274
+  },
+  {
+    "start_time": 14.25,
+    "end_time": 14.44,
+    "value": 0.23389001312295407
+  },
+  {
+    "start_time": 14.44,
+    "end_time": 14.63,
+    "value": 0.22576252603097588
+  },
+  {
+    "start_time": 14.63,
+    "end_time": 14.82,
+    "value": 0.2184541988303061
+  },
+  {
+    "start_time": 14.82,
+    "end_time": 15.01,
+    "value": 0.2121511660048435
+  },
+  {
+    "start_time": 15.01,
+    "end_time": 15.2,
+    "value": 0.18870221488474692
+  },
+  {
+    "start_time": 15.2,
+    "end_time": 15.39,
+    "value": 0.17647682630930528
+  },
+  {
+    "start_time": 15.39,
+    "end_time": 15.58,
+    "value": 0.16905992941814002
+  },
+  {
+    "start_time": 15.58,
+    "end_time": 15.77,
+    "value": 0.16212544770545895
+  },
+  {
+    "start_time": 15.77,
+    "end_time": 15.96,
+    "value": 0.1548808119205106
+  },
+  {
+    "start_time": 15.96,
+    "end_time": 16.15,
+    "value": 0.1405813533816253
+  },
+  {
+    "start_time": 16.15,
+    "end_time": 16.34,
+    "value": 0.12543130964895519
+  },
+  {
+    "start_time": 16.34,
+    "end_time": 16.53,
+    "value": 0.11898702061436782
+  },
+  {
+    "start_time": 16.53,
+    "end_time": 16.72,
+    "value": 0.1129852082467561
+  },
+  {
+    "start_time": 16.72,
+    "end_time": 16.91,
+    "value": 0.10608971913346883
+  },
+  {
+    "start_time": 16.91,
+    "end_time": 17.1,
+    "value": 0.12445933240045379
+  },
+  {
+    "start_time": 17.1,
+    "end_time": 17.29,
+    "value": 0.10286773226819425
+  },
+  {
+    "start_time": 17.29,
+    "end_time": 17.48,
+    "value": 0.09399991129446392
+  },
+  {
+    "start_time": 17.48,
+    "end_time": 17.67,
+    "value": 0.08558728425058432
+  },
+  {
+    "start_time": 17.67,
+    "end_time": 17.86,
+    "value": 0.07713335237769724
+  },
+  {
+    "start_time": 17.86,
+    "end_time": 18.05,
+    "value": 0.0631054757170697
+  },
+  {
+    "start_time": 18.05,
+    "end_time": 18.24,
+    "value": 0.032865085816300085
+  },
+  {
+    "start_time": 18.24,
+    "end_time": 18.43,
+    "value": 0.022676035821061175
+  },
+  {
+    "start_time": 18.43,
+    "end_time": 18.62,
+    "value": 0.014628320650753902
+  },
+  {
+    "start_time": 18.62,
+    "end_time": 18.81,
+    "value": 0.007056819679512364
+  },
+  {
+    "start_time": 18.81,
+    "end_time": 19.0,
+    "value": 0.0
+  }
+]

@@ -347,6 +347,21 @@ def check_imports() -> List[CheckResult]:
     return results
 
 
+def check_deno() -> CheckResult:
+    """Check if Deno JS runtime is installed (needed by yt-dlp for YouTube JS challenges)."""
+    code, out, _ = _run(["deno", "--version"], timeout=5)
+    if code == 0:
+        first_line = out.splitlines()[0] if out else "available"
+        return CheckResult("deno JS runtime", PASS, first_line, fatal=False)
+    return CheckResult(
+        "deno JS runtime",
+        WARN,
+        "Not found (needed for YouTube JS challenges)",
+        "Install: winget install DenoLand.Deno",
+        fatal=False,
+    )
+
+
 def check_projects_writable(cfg: ClipForgeConfig) -> CheckResult:
     proj_dir = resolve(cfg.paths.projects)
     proj_dir.mkdir(parents=True, exist_ok=True)
@@ -743,6 +758,7 @@ def run_doctor(
     results += check_llama(cfg)
     results += check_whisper(cfg)
     results += check_models(cfg, verify_sha=full)
+    results.append(check_deno())
     results.append(check_projects_writable(cfg))
 
     if full:

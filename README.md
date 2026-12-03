@@ -42,12 +42,16 @@ ClipForge.bat --check
 
 ```text
 /new my_stream                 # create a project
-/ingest C:\Videos\stream.mp4   # add a video (or YouTube URL)
+/ingest C:\Videos\stream.mp4   # add a local video, YouTube/Twitch URL, or urls.txt batch file
 /scan                          # transcribe, compute signals, rank candidates
 /candidates                    # view ranked clips with scores
 Make captions bigger and add text "EPIC WIN" top right   # free-form chat
 /render top 3                  # render 9:16 vertical clips into projects\<name>\renders\
 ```
+
+### URL Ingest Notes
+* **YouTube JS runtime:** Install Deno (`winget install DenoLand.Deno`) so `yt-dlp` can solve YouTube JS challenges.
+* **Cookies / age-restricted / members-only:** Set `CLIPFORGE_COOKIES=C:\path\to\cookies.txt` (priority) or `CLIPFORGE_BROWSER=firefox` in your environment before launching. Cookies are never saved in the repo or project folders.
 
 ## Hardware Profiles
 

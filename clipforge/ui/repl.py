@@ -160,7 +160,7 @@ class REPL:
             ("/new <name>", "Create a new project"),
             ("/open <name>", "Open an existing project"),
             ("/projects", "List all projects"),
-            ("/ingest <path|url>", "Add a source video or URL"),
+            ("/ingest <path|url|txt>", "Add local video(s), URL(s), or .txt batch list"),
             ("/scan [source]", "Transcribe, compute signals, rank candidates"),
             ("/candidates [source]", "Show ranked clip candidates"),
             ("/preview <id>", "Quick preview of a clip"),

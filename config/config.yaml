@@ -67,7 +67,9 @@ ingest:
   make_proxy: false              # Low-res proxy for preview (default off)
   proxy_height: 360
   copy_sources: false            # Copy source into sources/ (default: reference in place)
-  ytdlp_format: "bestvideo+bestaudio/best"
+  ytdlp_format: "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+  ytdlp_timeout_s: 3600          # Total download timeout in seconds (0 = unlimited)
+  ytdlp_stall_timeout_s: 120     # Abort if no bytes received for N seconds
   audio_sample_rate: 16000       # For Whisper (16 kHz mono)
 
 signals:

@@ -10,7 +10,7 @@ from typing import Callable, List, Optional, Tuple
 from clipforge.config import ClipForgeConfig, resolve
 from clipforge.evalkit.logging_helpers import get_logger
 from clipforge.pipeline.candidates import CandidateClip, generate_candidates
-from clipforge.pipeline.ingest import SourceMetadata, ingest_source
+from clipforge.pipeline.ingest import SourceMetadata, ingest_source, ingest_url, is_url
 from clipforge.pipeline.signals import SignalsTimeline, compute_signals
 from clipforge.pipeline.transcribe import Transcriber, TranscriptResult
 
@@ -26,14 +26,21 @@ class PipelineManager:
         self.sources_dir = self.proj_dir / "sources"
         self.transcriber = Transcriber(cfg)
 
-    def ingest(self, file_path: Path, copy_source: bool = False) -> SourceMetadata:
-        meta, wav_path = ingest_source(
-            file_path=file_path,
-            work_dir=self.work_dir,
-            cfg=self.cfg,
-            copy_source=copy_source,
-            sources_dir=self.sources_dir,
-        )
+    def ingest(self, target: Path | str, copy_source: bool = False) -> SourceMetadata:
+        if isinstance(target, str) and is_url(target):
+            meta, wav_path = ingest_url(
+                url=target,
+                work_dir=self.work_dir,
+                cfg=self.cfg,
+            )
+        else:
+            meta, wav_path = ingest_source(
+                file_path=Path(target),
+                work_dir=self.work_dir,
+                cfg=self.cfg,
+                copy_source=copy_source,
+                sources_dir=self.sources_dir,
+            )
         self._record_source_in_project(meta)
         return meta
 
@@ -97,6 +104,7 @@ class PipelineManager:
 
         # 2. Signals
         log.info("Computing signals for %s", source_id)
+        chat_file = s_work / "chat.json"
         timeline = compute_signals(
             source_id=source_id,
             wav_path=wav_path,
@@ -104,6 +112,7 @@ class PipelineManager:
             transcript=transcript,
             cfg=self.cfg,
             work_dir=s_work,
+            chat_file=chat_file if chat_file.exists() else None,
         )
 
         # 3. Candidates

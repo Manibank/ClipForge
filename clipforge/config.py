@@ -143,7 +143,9 @@ class IngestConfig(BaseModel):
     make_proxy: bool = False
     proxy_height: int = 360
     copy_sources: bool = False
-    ytdlp_format: str = "bestvideo+bestaudio/best"
+    ytdlp_format: str = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+    ytdlp_timeout_s: int = 3600
+    ytdlp_stall_timeout_s: int = 120
     audio_sample_rate: int = 16000
 
 

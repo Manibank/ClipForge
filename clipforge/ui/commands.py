@@ -188,6 +188,8 @@ class CommandHandler:
         try:
             candidates = pm.scan(source_id=source_id, llm_client=llm_client)
             console.print(f"[green]Scan complete![/green] Found [bold]{len(candidates)}[/bold] candidate clips.")
+            if getattr(pm, "last_judge_avg_latency_ms", 0) and pm.last_judge_avg_latency_ms > 0:
+                console.print(f"[dim]Avg judge latency: {pm.last_judge_avg_latency_ms:.0f} ms[/dim]")
             if pm.last_timings:
                 summary = ", ".join(f"{k}: {v:.1f}s" for k, v in pm.last_timings.items())
                 console.print(f"[dim]Stage timings: {summary}[/dim]")

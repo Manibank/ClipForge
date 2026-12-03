@@ -38,6 +38,7 @@ class ClipJudgment(BaseModel):
     intensity: int = Field(default=5, ge=1, le=10, description="Emotional intensity 1-10")
     humor_type: Optional[str] = Field(default=None, description="Humor concept, e.g. clutch, cringe")
     punchline_quote: Optional[str] = Field(default=None, description="Verbatim transcript quote of the payoff")
+    gate_failed: bool = False
 
 
 class ContextCheck(BaseModel):

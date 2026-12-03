@@ -29,6 +29,7 @@ class PipelineManager:
         self.sources_dir = self.proj_dir / "sources"
         self.transcriber = Transcriber(cfg)
         self.last_timings: Dict[str, float] = {}
+        self.last_judge_avg_latency_ms: float = 0.0
 
     def ingest(self, target: Path | str, copy_source: bool = False) -> SourceMetadata:
         from clipforge.pipeline.ingest import normalize_ingest_target
@@ -168,6 +169,7 @@ class PipelineManager:
             t_judge = time.monotonic() - t0
             self.last_timings["judge"] = t_judge
             record_timing(self.cfg, self.profile_name, "judge", t_judge, dur_s)
+            self.last_judge_avg_latency_ms = getattr(judge, "last_judge_avg_latency_ms", 0.0)
 
             by_id = {j.candidate_id: j for j in judgments}
             enriched: List[CandidateClip] = []

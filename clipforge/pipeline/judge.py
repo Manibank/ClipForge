@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -23,7 +24,7 @@ import yaml
 
 from clipforge.config import ClipForgeConfig, ROOT, resolve
 from clipforge.evalkit.logging_helpers import get_logger
-from clipforge.llm.client import LLMClient
+from clipforge.llm.client import LLMClient, json_schema_response_format
 from clipforge.llm.schemas import ClipJudgment, ContextCheck, ScoreBreakdown, VisionJudgment
 from clipforge.pipeline.candidates import (
     CandidateClip,
@@ -309,7 +310,14 @@ def context_gate_judgment(
     cfg: ClipForgeConfig,
     type_defs: Dict[str, Any],
 ) -> Optional[ClipJudgment]:
-    """Ask Qwen whether the clip stands alone; extend at most twice, else drop it."""
+    """
+    Context gate: decide whether the clip stands alone, extending at most twice.
+
+    - Gate only judges setup/payoff completeness; boundaries are already sentence-aligned.
+    - On missing setup, extend start backwards (capped) to the nearest earlier boundary, snap,
+      verify the window actually changed and is still within the 15-60s planner range.
+    - After exhausting attempts the clip is marked gate_failed and dropped (not rendered).
+    """
     if llm_client is None or judgment.fallback:
         return judgment
     if not transcript.segments and not transcript.words:
@@ -317,6 +325,7 @@ def context_gate_judgment(
 
     window = max(5.0, float(getattr(cfg.judge, "context_window_s", 20.0)))
     max_loops = max(0, int(getattr(cfg.judge, "context_max_loops", 2)))
+    extend_cap_s = 12.0
     start, end = float(judgment.start), float(judgment.end)
     if judgment.clip_category:
         _, min_s, max_s = plan_clip_duration(judgment.clip_category)
@@ -345,6 +354,8 @@ def context_gate_judgment(
             max_retries=1,
             prompt_version="context_gate_v1",
             mode="text",
+            response_format=json_schema_response_format(ContextCheck),
+            max_tokens=350,
         )
         if parsed is None:
             # LLM failure must not silently delete good clips.
@@ -352,27 +363,31 @@ def context_gate_judgment(
             break
 
         log.info(
-            "Context gate %s attempt %d: complete=%s missing=%r extend=(%.1f, %.1f) conf=%.2f",
+            "Context gate %s attempt %d: complete=%s missing=%r extend=(%.1f, %.1f) conf=%.2f raw=%s",
             judgment.candidate_id, attempt + 1, parsed.complete, parsed.missing_setup,
             parsed.extend_start_s, parsed.extend_end_s, parsed.confidence,
+            parsed.model_dump_json(),
         )
         if parsed.complete:
             judgment.start = round(max(0.0, start), 2)
             judgment.end = round(min(source_dur, end), 2)
             return judgment
 
-        new_start = max(0.0, start - max(0.0, float(parsed.extend_start_s)))
+        new_start = max(0.0, start - min(max(0.0, float(parsed.extend_start_s)), extend_cap_s))
         new_end = min(source_dur, end + max(0.0, float(parsed.extend_end_s)))
         new_start, new_end, _ = snap_to_sentence_boundaries(
             new_start, new_end, transcript, source_dur, min_dur=min_s, max_dur=max_s
         )
         new_start = max(0.0, min(new_start, new_end - min_s))
         new_end = min(source_dur, max(new_end, new_start + min_s), new_start + max_s)
-        if abs(new_start - start) < 0.05 and abs(new_end - end) < 0.05:
+        changed = abs(new_start - start) >= 0.05 or abs(new_end - end) >= 0.05
+        if not changed:
             break
         start, end = new_start, new_end
 
-    log.info("Dropping %s: context gate could not make it standalone", judgment.candidate_id)
+    # Exhausted the (max 2) extension attempts without a standalone-feeling clip.
+    judgment.gate_failed = True
+    log.info("Context gate could not make %s standalone; marking clip as gate_failed", judgment.candidate_id)
     return None
 
 
@@ -381,6 +396,7 @@ class ClipJudge:
         self.cfg = cfg
         self.llm_client = llm_client
         self.type_defs = load_clip_types()
+        self.last_judge_avg_latency_ms: float = 0.0
 
     def judge_candidate(
         self,
@@ -436,6 +452,8 @@ class ClipJudge:
                 max_retries=1,
                 prompt_version="judge_v1",
                 mode="text",
+                response_format=json_schema_response_format(ClipJudgment),
+                max_tokens=350,
             )
 
             if parsed is None:
@@ -479,11 +497,14 @@ class ClipJudge:
 
         judged: List[ClipJudgment] = []
         total = len(work_candidates)
+        judge_latencies: List[float] = []
         with make_rich_progress() as prog, HeartbeatMonitor("LLM judging", "Qwen") as hb:
             task = prog.add_task(f"Judging candidates (0/{total})", total=max(1, total))
             for idx, c in enumerate(work_candidates, start=1):
                 hb.touch(f"Qwen judging {c.id} ({idx}/{total})")
+                t_judge = time.monotonic()
                 j = self.judge_candidate(c, transcript, source_dur)
+                judge_latencies.append(time.monotonic() - t_judge)
                 if j is not None:
                     judged.append(j)
                 prog.update(task, advance=1, description=f"Judging candidates ({idx}/{total})")
@@ -518,6 +539,11 @@ class ClipJudge:
 
         with open(judgments_json, "w", encoding="utf-8") as f:
             json.dump([j.model_dump() for j in filtered], f, indent=2)
+
+        if judge_latencies:
+            avg_ms = (sum(judge_latencies) / len(judge_latencies)) * 1000.0
+            self.last_judge_avg_latency_ms = avg_ms
+            log.info("Average judge latency: %.0f ms across %d judged clips", avg_ms, len(judge_latencies))
 
         log.info(
             "Judging complete: %d clips accepted from %d judged (%d candidates, %d gated)",

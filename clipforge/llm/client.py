@@ -16,6 +16,22 @@ from clipforge.evalkit.logging_helpers import log_llm_call
 T = TypeVar("T", bound=BaseModel)
 
 
+def json_schema_response_format(schema_type: Type[T]) -> Dict[str, Any]:
+    """OpenAI-style json_schema response format derived from a pydantic model."""
+    try:
+        schema = schema_type.model_json_schema()
+    except Exception:
+        return {"type": "json_object"}
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": getattr(schema_type, "__name__", "clipforge_response"),
+            "schema": schema,
+            "strict": False,
+        },
+    }
+
+
 class LLMError(Exception):
     pass
 
@@ -183,15 +199,16 @@ class LLMClient:
         max_retries: int = 2,
         prompt_version: str = "unknown",
         mode: str = "text",
+        response_format: Optional[Dict[str, Any]] = None,
+        max_tokens: int = 512,
     ) -> tuple[Optional[T], int]:
         """
         Chat with structured JSON output + repair loop.
         Returns (parsed_model_or_None, retry_count).
         On permanent failure returns (None, retries).
         """
-        response_format = {
-            "type": "json_object",
-        }
+        if response_format is None:
+            response_format = {"type": "json_object"}
         retries = 0
         last_error: Optional[str] = None
         cur_messages = list(messages)
@@ -204,6 +221,7 @@ class LLMClient:
                     temperature=temperature,
                     response_format=response_format,
                     thinking=False,
+                    max_tokens=max_tokens,
                 )
                 content = raw["choices"][0]["message"].get("content", "")
                 tokens_in = raw.get("usage", {}).get("prompt_tokens", 0)

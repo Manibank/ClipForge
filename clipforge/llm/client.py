@@ -55,7 +55,22 @@ class LLMClient:
         if response_format:
             payload["response_format"] = response_format
         payload["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
-        return self._post(payload)
+        resp = self._post(payload)
+
+        # If model spent its budget on reasoning_content and returned empty content,
+        # retry once with thinking disabled and a larger max_tokens budget.
+        choices = resp.get("choices") or []
+        if choices:
+            msg = choices[0].get("message") or {}
+            content = (msg.get("content") or "").strip()
+            reasoning = (msg.get("reasoning_content") or "").strip()
+            tool_calls = msg.get("tool_calls") or []
+            if not content and reasoning and not tool_calls:
+                retry_payload = dict(payload)
+                retry_payload["chat_template_kwargs"] = {"enable_thinking": False}
+                retry_payload["max_tokens"] = max(int(max_tokens) * 2, 2048)
+                resp = self._post(retry_payload)
+        return resp
 
     def chat_structured(
         self,
@@ -85,6 +100,7 @@ class LLMClient:
                     cur_messages,
                     temperature=temperature,
                     response_format=response_format,
+                    thinking=False,
                 )
                 content = raw["choices"][0]["message"].get("content", "")
                 tokens_in = raw.get("usage", {}).get("prompt_tokens", 0)

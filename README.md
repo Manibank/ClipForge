@@ -43,11 +43,26 @@ ClipForge.bat --check
 ```text
 /new my_stream                 # create a project
 /ingest C:\Videos\stream.mp4   # add a local video, YouTube/Twitch URL, or urls.txt batch file
-/scan                          # transcribe, compute signals, rank candidates
-/candidates                    # view ranked clips with scores
-Make captions bigger and add text "EPIC WIN" top right   # free-form chat
-/render top 3                  # render 9:16 vertical clips into projects\<name>\renders\
+/scan                          # transcribe (parallel Whisper), compute signals, rank + judge candidates
+/candidates                    # view ranked clips with emotion + humor labels
+/facecam auto                  # detect the streamer cam (or: /facecam x y w h | /facecam off)
+/edit c001 punch in on the kill and add a hook title   # Qwen edit
+/autoedit c001                 # rule-based preset edit
+/preview c001                  # fast 360x640 preview
+/render top 3                  # full 1080x1920 clips into projects\<name>\renders\
+/rate c001 9                   # teach the judge with a rating
+/label c001 clutch             # correct emotion/humor label
+/calibrate                     # fit weights once you have 20+ ratings
 ```
+
+## v1.1 Highlights
+
+* **Captions are always on by default:** word-level ASS captions are generated from Whisper word timestamps, burned with ffmpeg's `ass` filter, karaoke-highlighted, max 2 lines, safe lower-third margins (never over the facecam). Presets: `clean`, `bold_yellow` (default), `karaoke_pop`.
+* **Facecam-aware layouts:** MediaPipe samples frames, caches a stable facecam rectangle per source, and defaults to `split` (facecam top ~35%) when found, otherwise `blurfill`. Manual overrides via `/facecam`.
+* **Emotion/humor judging:** editable `config/prompts/taxonomy.yaml`, verbatim punchline-quote verification, intensity + humor type shown in `/candidates`.
+* **Context gate:** Qwen checks that each clip stands alone, extends up to twice (snapped to sentences), then drops clips that still start/end mid-thought.
+* **Editing toolkit:** multi-cut/jump cuts, per-segment 0.5–2x speed, keyframed zoom/pan, fades/transitions, timed text overlays, loudnorm + ducking, optional watermark; presets `quick_reaction`, `action_clutch`, `funny_setup`, `story_explain`.
+* **Faster scanning:** parallel Whisper chunks (default 4 workers, RAM-aware), `beam_size 1`, cached/resumable chunks, and rolling-average ETA in `cache\timings.json`.
 
 ### URL Ingest Notes
 * **YouTube JS runtime:** Install Deno (`winget install DenoLand.Deno`) so `yt-dlp` can solve YouTube JS challenges.

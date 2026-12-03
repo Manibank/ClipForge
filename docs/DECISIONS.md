@@ -40,3 +40,28 @@
 - Decided: provision Python (if missing), `.venv` (via `requirements.lock`), FFmpeg (`tools/ffmpeg`), llama.cpp (`tools/llama.cpp`), whisper.cpp (`tools/whisper.cpp`), and all weights (`models/`) inside repo root via `ClipForge.bat` -> `scripts/bootstrap.ps1`
 - Rationale: `git clone` + one double-click on a fresh Windows PC with zero manual steps or HF cache pollution
 - Date: Release/DevOps pass
+
+## D009 — Captions generated inside render_clip, not by callers
+- Decided: `render_clip` always calls `prepare_caption_file` when no ASS path was supplied, loading words from `projects/<p>/work/<source>/transcript.json` and remapping them onto output time (cuts + speed)
+- Rationale: the previous `/render` path passed `ass_path=None` and the filter graph only burned an existing file, so clips silently shipped without captions
+- Date: v1.1 Phase A
+
+## D010 — Default layout is `auto` (split if facecam else blurfill)
+- Decided: `LayoutSpec.mode` defaults to `auto`; MediaPipe detection is cached per source and `/facecam` can override it
+- Rationale: a fixed center crop ignored the streamer cam and produced the "wrong crop" clips; split/blurfill are safe defaults that look finished
+- Date: v1.1 Phase A
+
+## D011 — Judge labels + verbatim quote verification + context gate
+- Decided: `ClipJudgment` carries emotion family/label, intensity, humor type and a verbatim `punchline_quote`; quotes missing from the transcript discard the candidate. A separate context-gate call may extend a clip twice (sentence-snapped) before dropping it
+- Rationale: makes the 4B model smarter through structure without fine-tuning, and prevents mid-thought clips
+- Date: v1.1 Phase B
+
+## D012 — Taste memory and calibration are plain files
+- Decided: ratings/labels live in `projects/<p>/clip-labels.csv` and `cache/taste_examples.json`; `/calibrate` fits a numpy least-squares model into ignored `config/calibration.json`
+- Rationale: offline, inspectable, no database; similar past examples are injected into the judge via the existing BM25 index
+- Date: v1.1 Phase B
+
+## D013 — Parallel Whisper chunks with RAM-aware worker count
+- Decided: `whisper.workers` defaults to 4, `threads` to `max(1, cpu_count // workers)`, `beam_size` to 1; chunks run in a thread pool and are reassembled in source order; workers are reduced to fit ~1.5 GB each plus 3 GB headroom
+- Rationale: CPU transcription dominated scan time; finished chunk checkpoints already existed and now double as resume points
+- Date: v1.1 Phase D

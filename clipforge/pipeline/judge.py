@@ -30,7 +30,7 @@ from clipforge.pipeline.candidates import (
     snap_to_sentence_boundaries,
     verify_quote_in_transcript,
 )
-from clipforge.pipeline.transcribe import TranscriptResult, is_punct_only
+from clipforge.pipeline.transcribe import TranscriptResult, format_seconds_mmss, is_punct_only
 
 log = get_logger("pipeline.judge")
 
@@ -155,7 +155,7 @@ def neutral_fallback_judgment(
         end=candidate.end,
         scores=scores,
         overall=overall,
-        title=f"{clip_type.capitalize()} moment @ {int(candidate.start)}s",
+        title=f"{clip_type.capitalize()} moment @ {format_seconds_mmss(candidate.start)}",
         reason=f"Neutral fallback (invalid LLM JSON); transcript: {candidate.transcript_excerpt[:80]}",
         needs_frames=False,
         fallback=True,
@@ -189,7 +189,7 @@ def deterministic_fallback_judgment(
         end=candidate.end,
         scores=scores,
         overall=overall,
-        title=f"{clip_type.capitalize()} moment @ {int(candidate.start)}s",
+        title=f"{clip_type.capitalize()} moment @ {format_seconds_mmss(candidate.start)}",
         reason=f"Selected by signal energy burst (peak score {candidate.peak_score:.2f}).",
         needs_frames=False,
     )

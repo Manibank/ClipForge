@@ -137,7 +137,7 @@ def snap_to_sentence_boundaries(
     for i, w in enumerate(words):
         txt = w.word.strip()
         is_punct_end = txt.endswith((".", "!", "?"))
-        has_pause = (i + 1 < len(words)) and ((words[i + 1].start - w.end) >= 0.4)
+        has_pause = (i + 1 < len(words)) and ((words[i + 1].start - w.end) > 0.6)
         if is_punct_end or has_pause:
             sent_ends.append(i)
             if i + 1 < len(words):

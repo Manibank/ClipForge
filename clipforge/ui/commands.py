@@ -13,6 +13,7 @@ from rich.table import Table
 
 from clipforge.config import ClipForgeConfig, resolve
 from clipforge.evalkit.logging_helpers import get_logger
+from clipforge.pipeline.transcribe import format_seconds_mmss
 
 log = get_logger("ui.commands")
 console = Console()
@@ -222,8 +223,8 @@ class CommandHandler:
         t.add_column("Transcript Excerpt")
 
         for c in shown:
-            m_s = f"{int(c.start//60):02d}:{c.start%60:04.1f}"
-            m_e = f"{int(c.end//60):02d}:{c.end%60:04.1f}"
+            m_s = format_seconds_mmss(c.start)
+            m_e = format_seconds_mmss(c.end)
             excerpt = (c.transcript_excerpt[:44] + "...") if len(c.transcript_excerpt) > 44 else c.transcript_excerpt
             emotion = ""
             if getattr(c, "primary_emotion", None):

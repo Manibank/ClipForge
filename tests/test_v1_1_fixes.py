@@ -62,6 +62,11 @@ def test_url_detection_and_error_mapping():
     assert "Deno" in map_ytdlp_error("Signature extraction failed: missing JS runtime")
     assert "disk full" in map_ytdlp_error("OSError: [Errno 28] No space left on device").lower()
     assert "network" in map_ytdlp_error("URLError: Name or service not known").lower()
+    assert "ffmpeg not found" in map_ytdlp_error("You have requested merging of multiple formats but ffmpeg is not installed").lower()
+    assert "launch.bat --doctor" in map_ytdlp_error("ffmpeg is not installed").lower()
+    from clipforge.pipeline.ingest import DownloadStalledError, DownloadTimeoutError
+    assert "stalled" in map_ytdlp_error(DownloadStalledError("no bytes received for 120s")).lower()
+    assert "timed out" in map_ytdlp_error(DownloadTimeoutError("exceeded total timeout of 3600s")).lower()
 
 
 def test_batch_ingest_skip_and_continue(tmp_path: Path):

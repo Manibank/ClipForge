@@ -108,6 +108,17 @@ def map_ytdlp_error(err: Exception | str) -> str:
     msg = str(err)
     low = msg.lower()
 
+    if (
+        "ffmpeg is not installed" in low
+        or "ffmpeg not installed" in low
+        or "ffmpeg not found" in low
+        or ("requested merging of multiple formats" in low and "ffmpeg" in low)
+        or ("postprocessing" in low and "ffmpeg" in low and "not found" in low)
+    ):
+        return (
+            "FFmpeg not found. ClipForge needs FFmpeg to merge and process downloads. "
+            "Run `launch.bat --doctor` to check your installation."
+        )
     if "429" in low or "too many requests" in low or "rate limit" in low:
         return (
             "Rate limited by the site (HTTP 429). Wait a few minutes and retry, "
@@ -161,8 +172,18 @@ def map_ytdlp_error(err: Exception | str) -> str:
         )
     if "no space left" in low or "enospc" in low or "disk full" in low:
         return "Disk full. Free up space on the drive or run `/cleanup --confirm`."
-    if "stalled" in low or "timed out" in low or "timeout" in low:
-        return f"Download timed out or stalled ({msg.splitlines()[0]}). Check your connection and retry."
+    if isinstance(err, DownloadStalledError) or "no bytes received" in low:
+        return (
+            f"Download stalled: no bytes received for the stall window ({msg.splitlines()[0]}). "
+            "Check your connection and retry."
+        )
+    if isinstance(err, DownloadTimeoutError) or ("timed out" in low or "timeout" in low):
+        return (
+            f"Download timed out ({msg.splitlines()[0]}). "
+            "Check your connection and retry, or increase the ingest timeout."
+        )
+    if "stalled" in low:
+        return f"Download stalled ({msg.splitlines()[0]}). Check your connection and retry."
     if (
         "connection" in low
         or "network" in low

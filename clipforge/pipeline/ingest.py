@@ -478,6 +478,8 @@ def download_url(
         raise IngestError("yt-dlp is not installed in the virtual environment. Run `pip install yt-dlp[default]`.") from e
 
     cookie_opts = _ytdlp_cookie_opts()
+    ffmpeg_bin = _find_ffmpeg_bin(cfg, "ffmpeg")
+    ffmpeg_location = str(Path(ffmpeg_bin).resolve().parent) if Path(ffmpeg_bin).exists() else None
     probe_opts: Dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -588,6 +590,8 @@ def download_url(
                 "progress_hooks": [_hook],
                 **cookie_opts,
             }
+            if ffmpeg_location:
+                ydl_opts["ffmpeg_location"] = ffmpeg_location
             if sub_langs:
                 ydl_opts["writesubtitles"] = True
                 ydl_opts["subtitleslangs"] = sub_langs

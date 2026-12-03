@@ -317,3 +317,37 @@ def test_rate_csv_and_candidates_all(tmp_path: Path):
     assert rows[0] == ["clip_id", "scores", "rating", "timestamp", "note"]
     assert rows[1][0] == "c001"
     assert rows[1][2] == "9"
+
+
+def test_ytdlp_receives_ffmpeg_location(tmp_path, monkeypatch):
+    from clipforge.pipeline import ingest as ing
+
+    cfg, _ = load_config("laptop_cpu")
+    cfg.paths.tools = str(tmp_path / "tools")
+    ff_dir = tmp_path / "tools" / "ffmpeg"
+    ff_dir.mkdir(parents=True)
+    ff = ff_dir / "ffmpeg.exe"
+    ff.write_text("fake", encoding="utf-8")
+
+    captured = []
+
+    class FakeYDL:
+        def __init__(self, opts):
+            captured.append(opts)
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def extract_info(self, url, download=False):
+            return {"id":"abc","title":"t","extractor_key":"youtube","duration":10}
+        def download(self, urls):
+            out = tmp_path / "work" / "s_youtube_abc" / "s_youtube_abc.part_dl.mp4"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"mp4")
+
+    fake_mod = type("M", (), {"YoutubeDL": FakeYDL})
+    monkeypatch.setitem(__import__("sys").modules, "yt_dlp", fake_mod)
+
+    with patch.object(ing, "_find_ffmpeg_bin", return_value=str(ff)):
+        mp4, info, sid = ing.download_url("https://youtube.com/watch?v=abc", tmp_path / "work", cfg)
+
+    assert any(o.get("ffmpeg_location") == str(ff_dir) for o in captured)
+    assert mp4.exists()

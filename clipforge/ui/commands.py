@@ -125,11 +125,35 @@ class CommandHandler:
 
         source_id = args[0] if args else None
         from clipforge.pipeline.manager import PipelineManager
-        pm = PipelineManager(self.cfg, proj)
-        console.print("[cyan]Scanning source (transcribing, computing signals, ranking candidates)...[/cyan]")
+        from clipforge.pipeline.timings import estimate_total_s, format_estimate
+
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
+        est_line = ""
+        try:
+            import json as _json
+            proj_json = pm.proj_dir / "project.json"
+            if proj_json.exists():
+                pdata = _json.loads(proj_json.read_text(encoding="utf-8"))
+                srcs = pdata.get("sources", [])
+                target_src = next((s for s in srcs if not source_id or s.get("source_id") == source_id), None)
+                if target_src and target_src.get("duration_s"):
+                    est_s = estimate_total_s(
+                        self.cfg,
+                        self.profile_name,
+                        ["transcribe", "signals", "candidates"],
+                        float(target_src["duration_s"]),
+                    )
+                    est_line = f" ({format_estimate(est_s)})"
+        except Exception:
+            pass
+
+        console.print(f"[cyan]Scanning source (transcribing, computing signals, ranking candidates){est_line}...[/cyan]")
         try:
             candidates = pm.scan(source_id=source_id)
             console.print(f"[green]Scan complete![/green] Found [bold]{len(candidates)}[/bold] candidate clips.")
+            if pm.last_timings:
+                summary = ", ".join(f"{k}: {v:.1f}s" for k, v in pm.last_timings.items())
+                console.print(f"[dim]Stage timings: {summary}[/dim]")
             self._cmd_candidates(args)
         except Exception as e:
             console.print(f"[red]Scan failed:[/red] {e}")
@@ -207,7 +231,90 @@ class CommandHandler:
         if not args:
             console.print("[red]Usage:[/red] /render <clip_id|all|top N>")
             return
-        console.print(f"[green]Queued render job for {args[0]}[/green]")
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open. Create or open one first.[/red]")
+            return
+
+        import json as _json
+        import time as _time
+        from clipforge.edit.models import EditHistoryManager, EditSpec
+        from clipforge.pipeline.manager import PipelineManager
+        from clipforge.pipeline.render import render_clip
+        from clipforge.pipeline.timings import estimate_stage_s, format_estimate, record_timing
+
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
+        proj_dir = pm.proj_dir
+        renders_dir = proj_dir / "renders"
+        clips_dir = proj_dir / "clips"
+        mgr = EditHistoryManager(clips_dir)
+
+        target_arg = args[0].lower()
+        specs: List[EditSpec] = []
+
+        candidates = pm.get_candidates()
+        if target_arg == "top" and len(args) > 1 and args[1].isdigit():
+            n = int(args[1])
+            for c in candidates[:n]:
+                spec = mgr.get_current_spec(c.id) or EditSpec(
+                    clip_id=c.id, source_id=c.source_id, start=c.start, end=c.end, type=c.suggested_type  # type: ignore
+                )
+                specs.append(spec)
+        elif target_arg == "all":
+            for c in candidates:
+                spec = mgr.get_current_spec(c.id) or EditSpec(
+                    clip_id=c.id, source_id=c.source_id, start=c.start, end=c.end, type=c.suggested_type  # type: ignore
+                )
+                specs.append(spec)
+        else:
+            clip_id = args[0]
+            spec = mgr.get_current_spec(clip_id)
+            if not spec:
+                cand = next((c for c in candidates if c.id == clip_id), None)
+                if cand:
+                    spec = EditSpec(
+                        clip_id=cand.id, source_id=cand.source_id, start=cand.start, end=cand.end, type=cand.suggested_type  # type: ignore
+                    )
+            if spec:
+                specs.append(spec)
+
+        if not specs:
+            console.print("[yellow]No matching clips or candidates found to render. Run /scan first.[/yellow]")
+            return
+
+        total_clip_dur = sum(max(1.0, s.end - s.start) for s in specs)
+        est_s = estimate_stage_s(self.cfg, self.profile_name, "render", total_clip_dur)
+        console.print(f"[cyan]Rendering {len(specs)} clip(s) ({format_estimate(est_s)})...[/cyan]")
+
+        t_start = _time.monotonic()
+        rendered_paths: List[Path] = []
+        for spec in specs:
+            meta_file = pm.work_dir / spec.source_id / "metadata.json"
+            if not meta_file.exists():
+                console.print(f"[red]Source metadata missing for {spec.source_id}; skipping {spec.clip_id}.[/red]")
+                continue
+            meta = _json.loads(meta_file.read_text(encoding="utf-8"))
+            src_path = Path(meta["file_path"])
+            src_w = int((meta.get("video") or {}).get("width", 1920) or 1920)
+            src_h = int((meta.get("video") or {}).get("height", 1080) or 1080)
+            try:
+                out = render_clip(
+                    source_path=src_path,
+                    spec=spec,
+                    ass_path=None,
+                    output_dir=renders_dir,
+                    cfg=self.cfg,
+                    source_width=src_w,
+                    source_height=src_h,
+                )
+                rendered_paths.append(out)
+                console.print(f"[green]Rendered:[/green] {out}")
+            except Exception as e:
+                console.print(f"[red]Render failed for {spec.clip_id}:[/red] {e}")
+
+        elapsed = _time.monotonic() - t_start
+        record_timing(self.cfg, self.profile_name, "render", elapsed, total_clip_dur)
+        console.print(f"[dim]Render stage timing: {elapsed:.1f}s for {len(rendered_paths)}/{len(specs)} clip(s)[/dim]")
 
     def _cmd_attach(self, args: List[str]) -> None:
         if not args:

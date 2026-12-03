@@ -231,10 +231,18 @@ class ClipJudge:
                 data = json.load(f)
             return [ClipJudgment(**j) for j in data]
 
+        from clipforge.pipeline.timings import HeartbeatMonitor, make_rich_progress
+
         judged: List[ClipJudgment] = []
-        for c in candidates:
-            j = self.judge_candidate(c, transcript, source_dur)
-            judged.append(j)
+        total = len(candidates)
+        with make_rich_progress() as prog, HeartbeatMonitor("LLM judging", "Qwen") as hb:
+            task = prog.add_task(f"Judging candidates (0/{total})", total=max(1, total))
+            for idx, c in enumerate(candidates, start=1):
+                hb.touch(f"Qwen judging {c.id} ({idx}/{total})")
+                j = self.judge_candidate(c, transcript, source_dur)
+                judged.append(j)
+                prog.update(task, advance=1, description=f"Judging candidates ({idx}/{total})")
+                hb.touch()
 
         filtered = filter_overlapping_judgments(judged, max_overlap_pct=self.cfg.judge.overlap_reject_pct)
 

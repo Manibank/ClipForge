@@ -201,6 +201,14 @@ def render_clip(
 
     success = False
     last_err = ""
+    clip_dur = max(1.0, float(spec.end - spec.start))
+    timeout_s = max(120, int(8 * clip_dur))
+
+    from clipforge.pipeline.timings import (
+        HeartbeatMonitor,
+        make_rich_progress,
+        parse_ffmpeg_progress_line,
+    )
 
     for enc in encoders_to_try:
         cmd = build_ffmpeg_render_args(
@@ -214,17 +222,61 @@ def render_clip(
             source_height=source_height,
             ffmpeg_bin=ffmpeg_bin,
         )
+        # Insert -nostats -progress pipe:1 right after ffmpeg_bin
+        cmd = [cmd[0], "-nostats", "-progress", "pipe:1", *cmd[1:]]
 
-        log.info("Rendering %s with %s...", spec.clip_id, enc)
+        log.info("Rendering %s with %s (timeout=%ds)...", spec.clip_id, enc, timeout_s)
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-            if res.returncode == 0 and temp_output.exists() and temp_output.stat().st_size > 1000:
-                success = True
-                log.info("Render succeeded with encoder %s", enc)
-                break
-            else:
-                last_err = res.stderr[-200:] if res.stderr else "Empty output file"
-                log.warning("Render with %s failed: %s", enc, last_err)
+            with make_rich_progress() as prog, HeartbeatMonitor("rendering", f"ffmpeg ({enc})") as hb:
+                task = prog.add_task(f"Rendering {spec.clip_id} ({enc})", total=clip_dur)
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                import threading
+                timed_out = threading.Event()
+
+                def _kill_on_timeout() -> None:
+                    timed_out.set()
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+                timer = threading.Timer(timeout_s, _kill_on_timeout)
+                timer.start()
+                try:
+                    assert proc.stdout is not None
+                    for line in proc.stdout:
+                        sec = parse_ffmpeg_progress_line(line)
+                        if sec is not None:
+                            prog.update(task, completed=min(clip_dur, sec))
+                            hb.touch()
+                    stderr_out = proc.stderr.read() if proc.stderr else ""
+                    rc = proc.wait()
+                finally:
+                    timer.cancel()
+
+                if timed_out.is_set():
+                    last_err = f"Timed out after {timeout_s}s"
+                    log.warning("Encoder %s timed out after %ds; killing and falling back", enc, timeout_s)
+                    from clipforge.pipeline.timings import console as _c
+                    _c.print(f"[yellow]⚠ {enc} timed out after {timeout_s}s — falling back to next encoder...[/yellow]")
+                elif rc == 0 and temp_output.exists() and temp_output.stat().st_size > 1000:
+                    prog.update(task, completed=clip_dur)
+                    success = True
+                    log.info("Render succeeded with encoder %s", enc)
+                    break
+                else:
+                    last_err = stderr_out[-200:] if stderr_out else "Empty output file"
+                    log.warning("Render with %s failed (rc=%s): %s", enc, rc, last_err)
+                    if enc == "h264_amf":
+                        from clipforge.pipeline.timings import console as _c
+                        _c.print(f"[yellow]⚠ h264_amf failed ({last_err.splitlines()[-1] if last_err else 'error'}) — falling back to libx264...[/yellow]")
         except Exception as e:
             last_err = str(e)
             log.warning("Encoder %s exception: %s", enc, e)

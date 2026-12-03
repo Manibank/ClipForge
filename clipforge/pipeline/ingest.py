@@ -289,17 +289,26 @@ def extract_audio(
     output_wav: Path,
     cfg: ClipForgeConfig,
     start_time_offset: float = 0.0,
+    duration_s: float = 0.0,
 ) -> Path:
     """
     Extract 16 kHz mono WAV audio with start_time offset compensation.
     Guarantees audio timeline starts at 0 relative to video source timeline.
     """
+    from clipforge.pipeline.timings import (
+        HeartbeatMonitor,
+        make_rich_progress,
+        parse_ffmpeg_progress_line,
+    )
+
     ffmpeg = _find_ffmpeg_bin(cfg, "ffmpeg")
     output_wav.parent.mkdir(parents=True, exist_ok=True)
 
     cmd = [
         ffmpeg,
         "-y",
+        "-nostats",
+        "-progress", "pipe:1",
     ]
 
     # If stream has start_time offset, compensate so audio syncs with video presentation timeline
@@ -318,9 +327,28 @@ def extract_audio(
     ]
 
     log.debug("Extracting audio: %s", " ".join(cmd))
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"FFmpeg audio extraction failed: {res.stderr}")
+    total = duration_s if duration_s > 0 else None
+    with make_rich_progress() as prog, HeartbeatMonitor("audio extraction", "ffmpeg"):
+        task = prog.add_task("Extracting audio", total=total)
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sec = parse_ffmpeg_progress_line(line)
+            if sec is not None and total:
+                prog.update(task, completed=min(total, sec))
+        stderr_out = proc.stderr.read() if proc.stderr else ""
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"FFmpeg audio extraction failed: {stderr_out}")
+        if total:
+            prog.update(task, completed=total)
 
     return output_wav
 
@@ -366,7 +394,7 @@ def ingest_source(
         start_offset = meta.audio.start_time_s - meta.video.start_time_s
 
     if not audio_wav.exists() or audio_wav.stat().st_size == 0:
-        extract_audio(actual_path, audio_wav, cfg, start_time_offset=start_offset)
+        extract_audio(actual_path, audio_wav, cfg, start_time_offset=start_offset, duration_s=meta.duration_s)
 
     log.info("Ingest complete for %s (id: %s, duration: %.1fs)", file_path.name, meta.source_id, meta.duration_s)
     return meta, audio_wav
@@ -498,6 +526,7 @@ def download_url(
         BarColumn,
         DownloadColumn,
         Progress,
+        TaskProgressColumn,
         TextColumn,
         TimeElapsedColumn,
         TimeRemainingColumn,
@@ -507,6 +536,7 @@ def download_url(
     with Progress(
         TextColumn("[cyan]{task.description}"),
         BarColumn(),
+        TaskProgressColumn(),
         DownloadColumn(),
         TransferSpeedColumn(),
         TimeElapsedColumn(),
@@ -625,7 +655,7 @@ def ingest_url(
     if meta.video and meta.audio:
         start_offset = meta.audio.start_time_s - meta.video.start_time_s
     if not audio_wav.exists() or audio_wav.stat().st_size == 0:
-        extract_audio(mp4_path, audio_wav, cfg, start_time_offset=start_offset)
+        extract_audio(mp4_path, audio_wav, cfg, start_time_offset=start_offset, duration_s=meta.duration_s)
 
     log.info("URL ingest complete for %s (id: %s, duration: %.1fs)", url, meta.source_id, meta.duration_s)
     return meta, audio_wav

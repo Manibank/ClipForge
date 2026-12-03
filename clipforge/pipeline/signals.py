@@ -245,48 +245,56 @@ def compute_signals(
         silence_intervals = [SilenceInterval(**si) for si in data.get("silence_intervals", [])]
         return SignalsTimeline(source_id=source_id, duration_s=duration_s, seconds=seconds, silence_intervals=silence_intervals)
 
+    from clipforge.pipeline.timings import make_rich_progress
+
     total_seconds = max(1, int(math.ceil(duration_s)))
 
-    norm_energy, norm_laughter, silence_mask, silence_intervals = compute_audio_features(wav_path, total_seconds)
-    burst_norm, laugh_text, keyword_hits = compute_transcript_features(transcript, total_seconds, cfg.signals.keywords)
-    chat_vel = compute_chat_velocity(chat_file, total_seconds)
+    with make_rich_progress() as prog:
+        task = prog.add_task("Computing signals", total=4)
+        norm_energy, norm_laughter, silence_mask, silence_intervals = compute_audio_features(wav_path, total_seconds)
+        prog.update(task, advance=1)
+        burst_norm, laugh_text, keyword_hits = compute_transcript_features(transcript, total_seconds, cfg.signals.keywords)
+        prog.update(task, advance=1)
+        chat_vel = compute_chat_velocity(chat_file, total_seconds)
+        prog.update(task, advance=1)
 
-    # Combine audio laughter and transcript laughter marker
-    combined_laughter = np.clip(norm_laughter * 0.7 + laugh_text * 0.5, 0.0, 1.0)
+        # Combine audio laughter and transcript laughter marker
+        combined_laughter = np.clip(norm_laughter * 0.7 + laugh_text * 0.5, 0.0, 1.0)
 
-    weights = cfg.signals.weights
-    second_signals: List[SecondSignal] = []
+        weights = cfg.signals.weights
+        second_signals: List[SecondSignal] = []
 
-    for sec in range(total_seconds):
-        a_en = float(norm_energy[sec])
-        laug = float(combined_laughter[sec])
-        burs = float(burst_norm[sec])
-        c_ve = float(chat_vel[sec])
-        k_wd = float(keyword_hits[sec])
-        sc_c = 0.0  # Scene change default
+        for sec in range(total_seconds):
+            a_en = float(norm_energy[sec])
+            laug = float(combined_laughter[sec])
+            burs = float(burst_norm[sec])
+            c_ve = float(chat_vel[sec])
+            k_wd = float(keyword_hits[sec])
+            sc_c = 0.0  # Scene change default
 
-        score = (
-            weights.audio_energy * a_en
-            + weights.laughter_like * laug
-            + weights.speech_burst * burs
-            + weights.chat_velocity * c_ve
-            + weights.keyword * k_wd
-            + weights.scene_change * sc_c
-        )
-
-        second_signals.append(
-            SecondSignal(
-                second=sec,
-                audio_energy=a_en,
-                laughter_like=laug,
-                speech_burst=burs,
-                chat_velocity=c_ve,
-                keyword=k_wd,
-                scene_change=sc_c,
-                is_silence=bool(silence_mask[sec]),
-                combined_score=float(min(1.0, max(0.0, score))),
+            score = (
+                weights.audio_energy * a_en
+                + weights.laughter_like * laug
+                + weights.speech_burst * burs
+                + weights.chat_velocity * c_ve
+                + weights.keyword * k_wd
+                + weights.scene_change * sc_c
             )
-        )
+
+            second_signals.append(
+                SecondSignal(
+                    second=sec,
+                    audio_energy=a_en,
+                    laughter_like=laug,
+                    speech_burst=burs,
+                    chat_velocity=c_ve,
+                    keyword=k_wd,
+                    scene_change=sc_c,
+                    is_silence=bool(silence_mask[sec]),
+                    combined_score=float(min(1.0, max(0.0, score))),
+                )
+            )
+        prog.update(task, advance=1)
 
     timeline = SignalsTimeline(
         source_id=source_id,

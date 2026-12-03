@@ -223,81 +223,90 @@ class Transcriber:
         chunk_len = float(self.cfg.whisper.chunk_len_s)
         num_chunks = max(1, int(total_duration_s // chunk_len) + (1 if total_duration_s % chunk_len > 0 else 0))
 
+        from clipforge.pipeline.timings import HeartbeatMonitor, make_rich_progress
+
         all_segments: List[SegmentItem] = []
         global_seg_id = 0
 
-        for chunk_idx in range(num_chunks):
-            chunk_file = checkpoints_dir / f"chunk_{chunk_idx:04d}.json"
-            start_s = chunk_idx * chunk_len
-            dur_s = min(chunk_len, total_duration_s - start_s)
+        with make_rich_progress() as prog, HeartbeatMonitor("transcription", "whisper-cli") as hb:
+            task = prog.add_task("Transcribing audio", total=max(0.1, total_duration_s))
 
-            if chunk_file.exists():
-                # Resume finished chunk
-                log.info("Resuming finished chunk %d/%d from checkpoint", chunk_idx + 1, num_chunks)
-                with open(chunk_file, "r", encoding="utf-8") as f:
-                    chunk_data = json.load(f)
-                for s in chunk_data:
-                    all_segments.append(
-                        SegmentItem(
-                            id=global_seg_id,
-                            start=s["start"],
-                            end=s["end"],
-                            text=s["text"],
-                            words=[WordItem(**w) for w in s.get("words", [])],
-                        )
-                    )
-                    global_seg_id += 1
-            else:
-                # Need to transcribe chunk
-                # Cut temporary chunk wav using python wave library
-                chunk_wav = checkpoints_dir / f"temp_{chunk_idx:04d}.wav"
-                try:
-                    with wave.open(str(audio_wav), "rb") as wf_in:
-                        rate = wf_in.getframerate()
-                        n_channels = wf_in.getnchannels()
-                        sampwidth = wf_in.getsampwidth()
-                        n_frames = wf_in.getnframes()
-                        start_frame = int(start_s * rate)
-                        frame_count = int(dur_s * rate)
-                        wf_in.setpos(min(start_frame, max(0, n_frames - 1)))
-                        raw = wf_in.readframes(frame_count)
+            for chunk_idx in range(num_chunks):
+                chunk_file = checkpoints_dir / f"chunk_{chunk_idx:04d}.json"
+                start_s = chunk_idx * chunk_len
+                dur_s = min(chunk_len, total_duration_s - start_s)
+                hb.touch(f"whisper-cli chunk {chunk_idx + 1}/{num_chunks}")
 
-                    with wave.open(str(chunk_wav), "wb") as wf_out:
-                        wf_out.setnchannels(n_channels)
-                        wf_out.setsampwidth(sampwidth)
-                        wf_out.setframerate(rate)
-                        wf_out.writeframes(raw)
-                except Exception as e:
-                    log.warning("Python wave cut failed: %s", e)
-
-                try:
-                    if self.is_available():
-                        chunk_segs = self.transcribe_chunk(chunk_wav, time_offset_s=start_s)
-                    else:
-                        # Synthetic stub when whisper binaries aren't installed (e.g. testing)
-                        chunk_segs = [
+                if chunk_file.exists():
+                    # Resume finished chunk
+                    log.info("Resuming finished chunk %d/%d from checkpoint", chunk_idx + 1, num_chunks)
+                    with open(chunk_file, "r", encoding="utf-8") as f:
+                        chunk_data = json.load(f)
+                    for s in chunk_data:
+                        all_segments.append(
                             SegmentItem(
-                                id=0,
-                                start=start_s,
-                                end=start_s + dur_s,
-                                text="[speech]",
-                                words=[WordItem(word="[speech]", start=start_s, end=start_s + dur_s)],
+                                id=global_seg_id,
+                                start=s["start"],
+                                end=s["end"],
+                                text=s["text"],
+                                words=[WordItem(**w) for w in s.get("words", [])],
                             )
-                        ]
-
-                    # Save checkpoint
-                    with open(chunk_file, "w", encoding="utf-8") as f:
-                        json.dump([asdict(s) for s in chunk_segs], f, indent=2)
-
-                    for s in chunk_segs:
-                        s.id = global_seg_id
-                        all_segments.append(s)
+                        )
                         global_seg_id += 1
-                finally:
-                    chunk_wav.unlink(missing_ok=True)
+                else:
+                    # Need to transcribe chunk
+                    # Cut temporary chunk wav using python wave library
+                    chunk_wav = checkpoints_dir / f"temp_{chunk_idx:04d}.wav"
+                    try:
+                        with wave.open(str(audio_wav), "rb") as wf_in:
+                            rate = wf_in.getframerate()
+                            n_channels = wf_in.getnchannels()
+                            sampwidth = wf_in.getsampwidth()
+                            n_frames = wf_in.getnframes()
+                            start_frame = int(start_s * rate)
+                            frame_count = int(dur_s * rate)
+                            wf_in.setpos(min(start_frame, max(0, n_frames - 1)))
+                            raw = wf_in.readframes(frame_count)
 
-            if progress_cb:
-                progress_cb((chunk_idx + 1) / num_chunks)
+                        with wave.open(str(chunk_wav), "wb") as wf_out:
+                            wf_out.setnchannels(n_channels)
+                            wf_out.setsampwidth(sampwidth)
+                            wf_out.setframerate(rate)
+                            wf_out.writeframes(raw)
+                    except Exception as e:
+                        log.warning("Python wave cut failed: %s", e)
+
+                    try:
+                        if self.is_available():
+                            chunk_segs = self.transcribe_chunk(chunk_wav, time_offset_s=start_s)
+                        else:
+                            # Synthetic stub when whisper binaries aren't installed (e.g. testing)
+                            chunk_segs = [
+                                SegmentItem(
+                                    id=0,
+                                    start=start_s,
+                                    end=start_s + dur_s,
+                                    text="[speech]",
+                                    words=[WordItem(word="[speech]", start=start_s, end=start_s + dur_s)],
+                                )
+                            ]
+
+                        # Save checkpoint
+                        with open(chunk_file, "w", encoding="utf-8") as f:
+                            json.dump([asdict(s) for s in chunk_segs], f, indent=2)
+
+                        for s in chunk_segs:
+                            s.id = global_seg_id
+                            all_segments.append(s)
+                            global_seg_id += 1
+                    finally:
+                        chunk_wav.unlink(missing_ok=True)
+
+                processed_s = all_segments[-1].end if all_segments else (start_s + dur_s)
+                prog.update(task, completed=min(total_duration_s, max(start_s + dur_s, processed_s)))
+                hb.touch()
+                if progress_cb:
+                    progress_cb((chunk_idx + 1) / num_chunks)
 
         result = TranscriptResult(source_id=source_id, duration_s=total_duration_s, segments=all_segments)
 

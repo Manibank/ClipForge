@@ -4,8 +4,9 @@ Pipeline manager: high-level coordinator for ingest, transcribe, signals, candid
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from clipforge.config import ClipForgeConfig, resolve
 from clipforge.evalkit.logging_helpers import get_logger
@@ -18,13 +19,15 @@ log = get_logger("pipeline.manager")
 
 
 class PipelineManager:
-    def __init__(self, cfg: ClipForgeConfig, project_name: str) -> None:
+    def __init__(self, cfg: ClipForgeConfig, project_name: str, profile_name: str = "laptop_cpu") -> None:
         self.cfg = cfg
         self.project_name = project_name
+        self.profile_name = profile_name
         self.proj_dir = resolve(cfg.paths.projects) / project_name
         self.work_dir = self.proj_dir / "work"
         self.sources_dir = self.proj_dir / "sources"
         self.transcriber = Transcriber(cfg)
+        self.last_timings: Dict[str, float] = {}
 
     def ingest(self, target: Path | str, copy_source: bool = False) -> SourceMetadata:
         if isinstance(target, str) and is_url(target):
@@ -92,8 +95,12 @@ class PipelineManager:
         dur_s = float(meta_dict["duration_s"])
         wav_path = s_work / "audio.wav"
 
+        from clipforge.pipeline.timings import record_timing
+        self.last_timings = {}
+
         # 1. Transcribe
         log.info("Starting transcription for %s", source_id)
+        t0 = time.monotonic()
         transcript = self.transcriber.transcribe(
             audio_wav=wav_path,
             source_id=source_id,
@@ -101,9 +108,13 @@ class PipelineManager:
             work_dir=s_work,
             progress_cb=progress_cb,
         )
+        t_transcribe = time.monotonic() - t0
+        self.last_timings["transcribe"] = t_transcribe
+        record_timing(self.cfg, self.profile_name, "transcribe", t_transcribe, dur_s)
 
         # 2. Signals
         log.info("Computing signals for %s", source_id)
+        t0 = time.monotonic()
         chat_file = s_work / "chat.json"
         timeline = compute_signals(
             source_id=source_id,
@@ -114,15 +125,22 @@ class PipelineManager:
             work_dir=s_work,
             chat_file=chat_file if chat_file.exists() else None,
         )
+        t_signals = time.monotonic() - t0
+        self.last_timings["signals"] = t_signals
+        record_timing(self.cfg, self.profile_name, "signals", t_signals, dur_s)
 
         # 3. Candidates
         log.info("Generating candidates for %s", source_id)
+        t0 = time.monotonic()
         candidates = generate_candidates(
             timeline=timeline,
             transcript=transcript,
             cfg=self.cfg,
             work_dir=s_work,
         )
+        t_cand = time.monotonic() - t0
+        self.last_timings["candidates"] = t_cand
+        record_timing(self.cfg, self.profile_name, "candidates", t_cand, dur_s)
 
         return candidates
 

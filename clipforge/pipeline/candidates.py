@@ -136,55 +136,62 @@ def generate_candidates(
         if len(suppressed_peaks) >= (max_candidates * 2):
             break
 
+    from clipforge.pipeline.timings import make_rich_progress
+
     candidates: List[CandidateClip] = []
     cand_idx = 1
 
-    for p in suppressed_peaks:
-        peak_score = float(scores[p])
-        sec_obj = timeline.seconds[p]
+    with make_rich_progress() as prog:
+        total_target = min(max_candidates, len(suppressed_peaks)) or 1
+        task = prog.add_task("Scoring candidates", total=total_target)
 
-        # Determine suggested type from signal components
-        if sec_obj.laughter_like > 0.35:
-            s_type = "funny"
-        elif sec_obj.speech_burst > 0.4:
-            s_type = "hype"
-        elif sec_obj.audio_energy > 0.5:
-            s_type = "suspense"
-        else:
-            s_type = "funny"
+        for p in suppressed_peaks:
+            peak_score = float(scores[p])
+            sec_obj = timeline.seconds[p]
 
-        # Pre-roll window
-        preroll = (preroll_min + preroll_max) / 2.0
-        target_dur = 22.0 if s_type == "funny" else 20.0
-        raw_start = max(0.0, float(p) - preroll)
-        raw_end = min(timeline.duration_s, raw_start + target_dur)
+            # Determine suggested type from signal components
+            if sec_obj.laughter_like > 0.35:
+                s_type = "funny"
+            elif sec_obj.speech_burst > 0.4:
+                s_type = "hype"
+            elif sec_obj.audio_energy > 0.5:
+                s_type = "suspense"
+            else:
+                s_type = "funny"
 
-        start, end, excerpt = _snap_to_words(
-            raw_start, raw_end, transcript, timeline.duration_s, min_dur=15.0, max_dur=60.0
-        )
+            # Pre-roll window
+            preroll = (preroll_min + preroll_max) / 2.0
+            target_dur = 22.0 if s_type == "funny" else 20.0
+            raw_start = max(0.0, float(p) - preroll)
+            raw_end = min(timeline.duration_s, raw_start + target_dur)
 
-        candidates.append(
-            CandidateClip(
-                id=f"c{cand_idx:03d}",
-                source_id=timeline.source_id,
-                start=start,
-                end=end,
-                duration=round(end - start, 2),
-                peak_score=round(peak_score, 3),
-                peak_second=p,
-                signals_summary={
-                    "audio_energy": round(sec_obj.audio_energy, 2),
-                    "laughter_like": round(sec_obj.laughter_like, 2),
-                    "speech_burst": round(sec_obj.speech_burst, 2),
-                    "chat_velocity": round(sec_obj.chat_velocity, 2),
-                },
-                transcript_excerpt=excerpt,
-                suggested_type=s_type,
+            start, end, excerpt = _snap_to_words(
+                raw_start, raw_end, transcript, timeline.duration_s, min_dur=15.0, max_dur=60.0
             )
-        )
-        cand_idx += 1
-        if len(candidates) >= max_candidates:
-            break
+
+            candidates.append(
+                CandidateClip(
+                    id=f"c{cand_idx:03d}",
+                    source_id=timeline.source_id,
+                    start=start,
+                    end=end,
+                    duration=round(end - start, 2),
+                    peak_score=round(peak_score, 3),
+                    peak_second=p,
+                    signals_summary={
+                        "audio_energy": round(sec_obj.audio_energy, 2),
+                        "laughter_like": round(sec_obj.laughter_like, 2),
+                        "speech_burst": round(sec_obj.speech_burst, 2),
+                        "chat_velocity": round(sec_obj.chat_velocity, 2),
+                    },
+                    transcript_excerpt=excerpt,
+                    suggested_type=s_type,
+                )
+            )
+            prog.update(task, advance=1)
+            cand_idx += 1
+            if len(candidates) >= max_candidates:
+                break
 
     # Save cache
     with open(candidates_json, "w", encoding="utf-8") as f:

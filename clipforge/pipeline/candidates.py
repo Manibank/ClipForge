@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -46,6 +46,7 @@ class CandidateClip:
     intensity: int = 5
     humor_type: Optional[str] = None
     punchline_quote: str = ""
+    status: str = "accepted"     # accepted | rejected | gate_failed
 
 
 def _find_peaks(scores: np.ndarray, threshold: float = 0.15) -> List[int]:

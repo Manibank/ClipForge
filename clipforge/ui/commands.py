@@ -207,19 +207,21 @@ class CommandHandler:
         source_id = non_flag[0] if non_flag else None
         from clipforge.pipeline.manager import PipelineManager
         pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
-        candidates = pm.get_candidates(source_id)
+        candidates = pm.get_candidates(source_id, include_rejected=show_all)
         if not candidates:
             console.print("[dim]No candidates found. Run /scan first.[/dim]")
             return
 
         shown = candidates if show_all else candidates[:12]
-        title = f"Candidate Clips ({len(shown)}/{len(candidates)})"
+        rejected_in_view = sum(1 for c in candidates if str(getattr(c, "status", "accepted")) == "rejected")
+        title = f"Candidate Clips ({len(shown)}/{len(candidates)})" + (f" [+{rejected_in_view} rejected]" if show_all and rejected_in_view else "")
         t = Table(title=title, show_header=True, header_style="bold cyan")
         t.add_column("ID", style="cyan")
         t.add_column("Time Range")
         t.add_column("Dur", justify="right")
         t.add_column("Type", style="yellow")
         t.add_column("Score", justify="right")
+        t.add_column("Status", style="magenta")
         t.add_column("Emotion")
         t.add_column("Humor")
         t.add_column("Transcript Excerpt")
@@ -236,12 +238,14 @@ class CommandHandler:
                 if getattr(c, "intensity", None):
                     emotion += f" {c.intensity}/10"
             score_val = c.overall if getattr(c, "overall", None) is not None else c.peak_score
+            status = str(getattr(c, "status", "accepted") or "accepted")
             t.add_row(
                 c.id,
                 f"{m_s} - {m_e}",
                 f"{c.duration:.1f}s",
                 c.suggested_type,
                 f"{score_val:.2f}",
+                status.upper(),
                 emotion or "-",
                 getattr(c, "humor_type", None) or "-",
                 excerpt or "[no transcript]",
@@ -249,6 +253,8 @@ class CommandHandler:
         console.print(t)
         if not show_all and len(candidates) > len(shown):
             console.print(f"[dim]Showing top {len(shown)} of {len(candidates)}. Use `/candidates --all` to view all.[/dim]")
+        elif show_all and rejected_in_view:
+            console.print(f"[dim]Rejected (below min_score / gate_failed / judge_failed) clips are listed for review only and are not rendered by default.[/dim]")
 
     def _cmd_reset(self, args: List[str]) -> None:
         chat_session = self.state.get("chat_session")
@@ -411,6 +417,8 @@ class CommandHandler:
         candidates = pm.get_candidates()
         if target_arg == "top" and len(args) > 1 and args[1].isdigit():
             n = int(args[1])
+            if len(candidates) < n:
+                console.print(f"[yellow]Only {len(candidates)} of {n} requested top clip(s) passed the judge filter.[/yellow]")
             for c in candidates[:n]:
                 spec = mgr.get_current_spec(c.id) or EditSpec(
                     clip_id=c.id, source_id=c.source_id, start=c.start, end=c.end, type=c.suggested_type  # type: ignore

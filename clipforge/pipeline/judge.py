@@ -201,6 +201,7 @@ def validate_and_snap_judgment(
     transcript: TranscriptResult,
     source_duration_s: float,
     type_defs: Dict[str, Any],
+    min_overall: Optional[float] = None,
     signal_families: int = 0,
 ) -> Optional[ClipJudgment]:
     """
@@ -209,6 +210,7 @@ def validate_and_snap_judgment(
     - snap start/end to sentence boundaries using Whisper word timestamps
     - duration respects planner category (15-60s) without hard-coded 15-30s truncation
     - recompute overall from rubric weights + agreement bonus
+    - reject when overall < min_overall (caller keeps the real score when rejecting)
     """
     clip_type = judgment.type
     if clip_type not in type_defs:
@@ -234,9 +236,9 @@ def validate_and_snap_judgment(
         judgment.scores, clip_type, type_defs, signal_families=signal_families
     )
 
-    min_overall = t_info.get("min_overall", 5)
+    min_overall = float(min_overall if min_overall is not None else t_info.get("min_overall", 5.0))
     if judgment.overall < min_overall and not judgment.fallback:
-        log.info("Clip %s rejected: overall %.1f < min %d", judgment.candidate_id, judgment.overall, min_overall)
+        log.info("Clip %s rejected: overall %.1f < min %.1f", judgment.candidate_id, judgment.overall, min_overall)
         return None
 
     return judgment
@@ -396,7 +398,9 @@ class ClipJudge:
         self.cfg = cfg
         self.llm_client = llm_client
         self.type_defs = load_clip_types()
+        self.min_score = float(getattr(cfg.judge, "min_score", None) or getattr(cfg.judge, "min_overall", None) or 5.0)
         self.last_judge_avg_latency_ms: float = 0.0
+        self.last_judged_all: List[ClipJudgment] = []
 
     def judge_candidate(
         self,
@@ -471,9 +475,15 @@ class ClipJudge:
                 raw_judgment = parsed
 
         validated = validate_and_snap_judgment(
-            raw_judgment, transcript, source_dur, self.type_defs, signal_families=families
+            raw_judgment, transcript, source_dur, self.type_defs, signal_families=families, min_overall=self.min_score
         )
-        return validated or neutral_fallback_judgment(candidate, self.type_defs)
+        if validated is not None:
+            return validated
+        if raw_judgment is not None and not raw_judgment.fallback:
+            # LLM judged, but the clip failed deterministic validation (rejected / invalid type):
+            # keep the real judged score; the caller filters by status.
+            return raw_judgment
+        return neutral_fallback_judgment(candidate, self.type_defs)
 
     def judge_all(
         self,
@@ -487,7 +497,9 @@ class ClipJudge:
             log.info("Loading cached judgments from %s", judgments_json)
             with open(judgments_json, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return [ClipJudgment(**j) for j in data]
+            judged_all = [ClipJudgment(**j) for j in data]
+            self.last_judged_all = list(judged_all)
+            return judged_all
 
         from clipforge.pipeline.timings import HeartbeatMonitor, make_rich_progress
 
@@ -524,6 +536,9 @@ class ClipJudge:
                     )
                     if g is not None:
                         gated.append(g)
+                    else:
+                        # Keep the judged clip flagged gate_failed for /candidates --all review.
+                        gated.append(j)
                     prog.update(gt, advance=1)
                 else:
                     gated.append(j)
@@ -537,8 +552,26 @@ class ClipJudge:
 
         filtered = filter_overlapping_judgments(gated, max_overlap_pct=self.cfg.judge.overlap_reject_pct)
 
+        # Accepted = kept by the deterministic min_score gate (fallback judgments always pass).
+        accepted: List[ClipJudgment] = []
+        for j in filtered:
+            if j.gate_failed:
+                continue
+            if j.fallback:
+                accepted.append(j)
+                continue
+            if j.overall is None or float(j.overall) >= self.min_score:
+                accepted.append(j)
+            else:
+                log.info(
+                    "Dropping judged clip %s: overall %.2f < min_score %.1f",
+                    j.candidate_id, float(j.overall), self.min_score,
+                )
+
+        self.last_judged_all = list(filtered)
+
         with open(judgments_json, "w", encoding="utf-8") as f:
-            json.dump([j.model_dump() for j in filtered], f, indent=2)
+            json.dump([j.model_dump() for j in accepted], f, indent=2)
 
         if judge_latencies:
             avg_ms = (sum(judge_latencies) / len(judge_latencies)) * 1000.0
@@ -547,6 +580,6 @@ class ClipJudge:
 
         log.info(
             "Judging complete: %d clips accepted from %d judged (%d candidates, %d gated)",
-            len(filtered), len(judged), len(candidates), len(ranked[:gate_top_k]),
+            len(accepted), len(judged), len(candidates), len(ranked[:gate_top_k]),
         )
-        return filtered
+        return accepted

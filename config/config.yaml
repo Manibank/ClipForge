@@ -96,6 +96,7 @@ candidates:
 
 judge:
   min_overall: 5                 # Reject clips below this overall score
+  min_score: 5.0                 # Reject clips whose final overall is below this (real score, not placeholder)
   frame_top_k: 8                 # Send frames for the top K candidates
   max_judge: 16                  # Only the top signal candidates reach the LLM
   context_gate_top_k: 8          # Context-gate the top N judged clips

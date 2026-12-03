@@ -183,6 +183,7 @@ class CandidatesConfig(BaseModel):
 class JudgeConfig(BaseModel):
     model_config = {"extra": "forbid"}
     min_overall: int = 5
+    min_score: float = 5.0            # Reject clips whose final overall is below this (real score, not placeholder)
     frame_top_k: int = 8
     overlap_reject_pct: float = 0.30
     transcript_max_chars: int = 2000

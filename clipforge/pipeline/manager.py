@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -171,11 +171,16 @@ class PipelineManager:
             record_timing(self.cfg, self.profile_name, "judge", t_judge, dur_s)
             self.last_judge_avg_latency_ms = getattr(judge, "last_judge_avg_latency_ms", 0.0)
 
-            by_id = {j.candidate_id: j for j in judgments}
+            by_id = {j.candidate_id: j for j in judge.last_judged_all} if judge.last_judged_all else {j.candidate_id: j for j in judgments}
+            min_score = float(getattr(self.cfg.judge, "min_score", None) or self.cfg.judge.min_overall or 5.0)
             enriched: List[CandidateClip] = []
+            rejected: List[CandidateClip] = []
             for cand in candidates:
                 j = by_id.get(cand.id)
                 if j is None:
+                    continue
+                if j.gate_failed or (not j.fallback and j.overall is not None and float(j.overall) < min_score):
+                    rejected.append(cand)
                     continue
                 cand.start = j.start
                 cand.end = j.end
@@ -192,11 +197,14 @@ class PipelineManager:
             enriched.sort(key=lambda c: (c.overall if c.overall is not None else -1), reverse=True)
             with open(s_work / "candidates.json", "w", encoding="utf-8") as f:
                 json.dump([asdict(c) for c in enriched], f, indent=2)
+            if rejected:
+                with open(s_work / "candidates_rejected.json", "w", encoding="utf-8") as f:
+                    json.dump([asdict(replace(c, status="rejected")) for c in rejected], f, indent=2)
             return enriched
 
         return candidates
 
-    def get_candidates(self, source_id: Optional[str] = None) -> List[CandidateClip]:
+    def get_candidates(self, source_id: Optional[str] = None, include_rejected: bool = False) -> List[CandidateClip]:
         if not source_id:
             proj_json = self.proj_dir / "project.json"
             if proj_json.exists():
@@ -213,4 +221,17 @@ class PipelineManager:
             return []
         with open(cand_json, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return [CandidateClip(**c) for c in data]
+        accepted = [CandidateClip(**c) for c in data]
+        if not include_rejected:
+            return accepted
+
+        rejected: List[CandidateClip] = []
+        rej_json = self.work_dir / source_id / "candidates_rejected.json"
+        if rej_json.exists():
+            with open(rej_json, "r", encoding="utf-8") as f:
+                rej_data = json.load(f)
+            rejected = [CandidateClip(**c) for c in rej_data]
+        seen = {c.id for c in accepted}
+        merged = [c for c in accepted if c.status != "rejected"]
+        merged += [c for c in rejected if c.id not in seen]
+        return merged

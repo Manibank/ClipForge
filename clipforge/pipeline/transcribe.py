@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import wave
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -19,6 +20,10 @@ from clipforge.config import ClipForgeConfig, resolve
 from clipforge.evalkit.logging_helpers import get_logger
 
 log = get_logger("pipeline.transcribe")
+
+# Approximate RAM each whisper-cli worker needs, plus OS/other headroom.
+WORKER_RAM_GB = 1.5
+RAM_HEADROOM_GB = 3.0
 
 
 @dataclass
@@ -62,6 +67,18 @@ def _find_whisper_bin(cfg: ClipForgeConfig) -> Optional[Path]:
     )
 
 
+def _normalize_model_size(size: Optional[str]) -> Optional[str]:
+    """Map friendly model_size values to manifest ids."""
+    s = (size or "").strip().lower().replace("_", "-")
+    if not s:
+        return None
+    if s in ("large-v3-turbo", "large-v3", "large", "turbo"):
+        return "whisper_large_v3_turbo"
+    if s in ("small.en", "small-en", "small", "small-en-us"):
+        return "whisper_small_en"
+    return size
+
+
 def _find_whisper_model(cfg: ClipForgeConfig) -> Optional[Path]:
     models_dir = resolve(cfg.paths.models)
 
@@ -76,7 +93,7 @@ def _find_whisper_model(cfg: ClipForgeConfig) -> Optional[Path]:
     if json_manifest.exists():
         try:
             data = json.loads(json_manifest.read_text(encoding="utf-8"))
-            pref = "whisper_large_v3_turbo" if (cfg.whisper.model_size or "").startswith("large") else "whisper_small_en"
+            pref = _normalize_model_size(cfg.whisper.model_size) or "whisper_large_v3_turbo"
             for item_id in [pref, "whisper_large_v3_turbo", "whisper_small_en"]:
                 for item in data.get("items", []):
                     if item.get("id") == item_id and item.get("dest"):
@@ -94,6 +111,33 @@ def _find_whisper_model(cfg: ClipForgeConfig) -> Optional[Path]:
     return None
 
 
+def _available_ram_gb() -> Optional[float]:
+    try:
+        import psutil  # type: ignore
+        return float(psutil.virtual_memory().available) / (1024 ** 3)
+    except Exception:
+        return None
+
+
+def cut_wav_chunk(audio_wav: Path, chunk_wav: Path, start_s: float, dur_s: float) -> None:
+    """Cut a WAV slice with the stdlib so parallel workers never share a handle."""
+    with wave.open(str(audio_wav), "rb") as wf_in:
+        rate = wf_in.getframerate()
+        n_channels = wf_in.getnchannels()
+        sampwidth = wf_in.getsampwidth()
+        n_frames = wf_in.getnframes()
+        start_frame = int(start_s * rate)
+        frame_count = int(dur_s * rate)
+        wf_in.setpos(min(start_frame, max(0, n_frames - 1)))
+        raw = wf_in.readframes(frame_count)
+
+    with wave.open(str(chunk_wav), "wb") as wf_out:
+        wf_out.setnchannels(n_channels)
+        wf_out.setsampwidth(sampwidth)
+        wf_out.setframerate(rate)
+        wf_out.writeframes(raw)
+
+
 class Transcriber:
     def __init__(self, cfg: ClipForgeConfig) -> None:
         self.cfg = cfg
@@ -102,6 +146,37 @@ class Transcriber:
 
     def is_available(self) -> bool:
         return self.whisper_bin is not None and self.whisper_model is not None
+
+    def model_label(self) -> str:
+        """Human-readable model choice for /scan."""
+        if self.whisper_model is not None:
+            return self.whisper_model.name
+        return _normalize_model_size(self.cfg.whisper.model_size) or "unavailable"
+
+    def threads_per_worker(self, workers: Optional[int] = None) -> int:
+        cfg_threads = int(getattr(self.cfg.whisper, "threads", 0) or 0)
+        if cfg_threads > 0:
+            return cfg_threads
+        w = max(1, workers or self.effective_workers())
+        return max(1, (os.cpu_count() or 4) // w)
+
+    def effective_workers(self) -> int:
+        """Requested workers, reduced when free RAM is tight."""
+        requested = max(1, int(getattr(self.cfg.whisper, "workers", 4) or 4))
+        available = _available_ram_gb()
+        if available is None:
+            return requested
+        affordable = int((available - RAM_HEADROOM_GB) // WORKER_RAM_GB)
+        return max(1, min(requested, affordable))
+
+    def worker_plan(self) -> Dict[str, Any]:
+        workers = self.effective_workers()
+        return {
+            "workers": workers,
+            "threads": self.threads_per_worker(workers),
+            "beam_size": int(getattr(self.cfg.whisper, "beam_size", 1) or 1),
+            "model": self.model_label(),
+        }
 
     def transcribe_chunk(
         self,
@@ -120,6 +195,8 @@ class Transcriber:
             "-oj",  # Output JSON
             "-of", str(out_prefix),
             "-ml", "1",  # Max segment length in chars for finer word timing
+            "-t", str(self.threads_per_worker()),
+            "-bs", str(max(1, int(getattr(self.cfg.whisper, "beam_size", 1) or 1))),
         ]
         if self.cfg.whisper.language != "auto":
             cmd += ["-l", self.cfg.whisper.language]
@@ -223,90 +300,100 @@ class Transcriber:
         chunk_len = float(self.cfg.whisper.chunk_len_s)
         num_chunks = max(1, int(total_duration_s // chunk_len) + (1 if total_duration_s % chunk_len > 0 else 0))
 
+        plan = self.worker_plan()
+        log.info(
+            "Whisper plan: workers=%d threads=%d beam=%d model=%s chunks=%d",
+            plan["workers"], plan["threads"], plan["beam_size"], plan["model"], num_chunks,
+        )
+
         from clipforge.pipeline.timings import HeartbeatMonitor, make_rich_progress
 
-        all_segments: List[SegmentItem] = []
-        global_seg_id = 0
+        results: Dict[int, List[SegmentItem]] = {}
+        pending: List[tuple[int, float, float, Path]] = []
+        for chunk_idx in range(num_chunks):
+            chunk_file = checkpoints_dir / f"chunk_{chunk_idx:04d}.json"
+            start_s = chunk_idx * chunk_len
+            dur_s = min(chunk_len, total_duration_s - start_s)
+            if chunk_file.exists():
+                log.info("Resuming finished chunk %d/%d from checkpoint", chunk_idx + 1, num_chunks)
+                with open(chunk_file, "r", encoding="utf-8") as f:
+                    results[chunk_idx] = [
+                        SegmentItem(
+                            id=s["id"], start=s["start"], end=s["end"], text=s["text"],
+                            words=[WordItem(**w) for w in s.get("words", [])],
+                        )
+                        for s in json.load(f)
+                    ]
+            else:
+                pending.append((chunk_idx, start_s, dur_s, chunk_file))
+
+        def _run_chunk(chunk_idx: int, start_s: float, dur_s: float, chunk_file: Path) -> List[SegmentItem]:
+            chunk_wav = checkpoints_dir / f"temp_{chunk_idx:04d}.wav"
+            try:
+                try:
+                    cut_wav_chunk(audio_wav, chunk_wav, start_s, dur_s)
+                except Exception as e:
+                    log.warning("Python wave cut failed for chunk %d: %s", chunk_idx, e)
+
+                try:
+                    if self.is_available():
+                        chunk_segs = self.transcribe_chunk(chunk_wav, time_offset_s=start_s)
+                    else:
+                        # Synthetic stub when whisper binaries aren't installed (e.g. testing)
+                        chunk_segs = [
+                            SegmentItem(
+                                id=0,
+                                start=start_s,
+                                end=start_s + dur_s,
+                                text="[speech]",
+                                words=[WordItem(word="[speech]", start=start_s, end=start_s + dur_s)],
+                            )
+                        ]
+                except Exception as e:
+                    log.warning("Chunk %d transcription failed; using stub: %s", chunk_idx, e)
+                    chunk_segs = [
+                        SegmentItem(
+                            id=0, start=start_s, end=start_s + dur_s,
+                            text="[speech]",
+                            words=[WordItem(word="[speech]", start=start_s, end=start_s + dur_s)],
+                        )
+                    ]
+
+                with open(chunk_file, "w", encoding="utf-8") as f:
+                    json.dump([asdict(s) for s in chunk_segs], f, indent=2)
+                return chunk_segs
+            finally:
+                chunk_wav.unlink(missing_ok=True)
 
         with make_rich_progress() as prog, HeartbeatMonitor("transcription", "whisper-cli") as hb:
             task = prog.add_task("Transcribing audio", total=max(0.1, total_duration_s))
+            done = len(results)
+            if pending:
+                workers = max(1, min(int(plan["workers"]), len(pending)))
+                hb.touch(f"whisper-cli {workers} workers")
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="whisper") as pool:
+                    futures = {
+                        pool.submit(_run_chunk, idx, start_s, dur_s, chunk_file): idx
+                        for idx, start_s, dur_s, chunk_file in pending
+                    }
+                    for fut in as_completed(futures):
+                        idx = futures[fut]
+                        results[idx] = fut.result()
+                        done += 1
+                        prog.update(task, completed=min(total_duration_s, done * chunk_len))
+                        hb.touch(f"whisper-cli {done}/{num_chunks} chunks")
+                        if progress_cb:
+                            progress_cb(done / num_chunks)
+            else:
+                prog.update(task, completed=total_duration_s)
 
-            for chunk_idx in range(num_chunks):
-                chunk_file = checkpoints_dir / f"chunk_{chunk_idx:04d}.json"
-                start_s = chunk_idx * chunk_len
-                dur_s = min(chunk_len, total_duration_s - start_s)
-                hb.touch(f"whisper-cli chunk {chunk_idx + 1}/{num_chunks}")
-
-                if chunk_file.exists():
-                    # Resume finished chunk
-                    log.info("Resuming finished chunk %d/%d from checkpoint", chunk_idx + 1, num_chunks)
-                    with open(chunk_file, "r", encoding="utf-8") as f:
-                        chunk_data = json.load(f)
-                    for s in chunk_data:
-                        all_segments.append(
-                            SegmentItem(
-                                id=global_seg_id,
-                                start=s["start"],
-                                end=s["end"],
-                                text=s["text"],
-                                words=[WordItem(**w) for w in s.get("words", [])],
-                            )
-                        )
-                        global_seg_id += 1
-                else:
-                    # Need to transcribe chunk
-                    # Cut temporary chunk wav using python wave library
-                    chunk_wav = checkpoints_dir / f"temp_{chunk_idx:04d}.wav"
-                    try:
-                        with wave.open(str(audio_wav), "rb") as wf_in:
-                            rate = wf_in.getframerate()
-                            n_channels = wf_in.getnchannels()
-                            sampwidth = wf_in.getsampwidth()
-                            n_frames = wf_in.getnframes()
-                            start_frame = int(start_s * rate)
-                            frame_count = int(dur_s * rate)
-                            wf_in.setpos(min(start_frame, max(0, n_frames - 1)))
-                            raw = wf_in.readframes(frame_count)
-
-                        with wave.open(str(chunk_wav), "wb") as wf_out:
-                            wf_out.setnchannels(n_channels)
-                            wf_out.setsampwidth(sampwidth)
-                            wf_out.setframerate(rate)
-                            wf_out.writeframes(raw)
-                    except Exception as e:
-                        log.warning("Python wave cut failed: %s", e)
-
-                    try:
-                        if self.is_available():
-                            chunk_segs = self.transcribe_chunk(chunk_wav, time_offset_s=start_s)
-                        else:
-                            # Synthetic stub when whisper binaries aren't installed (e.g. testing)
-                            chunk_segs = [
-                                SegmentItem(
-                                    id=0,
-                                    start=start_s,
-                                    end=start_s + dur_s,
-                                    text="[speech]",
-                                    words=[WordItem(word="[speech]", start=start_s, end=start_s + dur_s)],
-                                )
-                            ]
-
-                        # Save checkpoint
-                        with open(chunk_file, "w", encoding="utf-8") as f:
-                            json.dump([asdict(s) for s in chunk_segs], f, indent=2)
-
-                        for s in chunk_segs:
-                            s.id = global_seg_id
-                            all_segments.append(s)
-                            global_seg_id += 1
-                    finally:
-                        chunk_wav.unlink(missing_ok=True)
-
-                processed_s = all_segments[-1].end if all_segments else (start_s + dur_s)
-                prog.update(task, completed=min(total_duration_s, max(start_s + dur_s, processed_s)))
-                hb.touch()
-                if progress_cb:
-                    progress_cb((chunk_idx + 1) / num_chunks)
+        all_segments: List[SegmentItem] = []
+        global_seg_id = 0
+        for chunk_idx in range(num_chunks):
+            for s in results.get(chunk_idx, []):
+                s.id = global_seg_id
+                all_segments.append(s)
+                global_seg_id += 1
 
         result = TranscriptResult(source_id=source_id, duration_s=total_duration_s, segments=all_segments)
 

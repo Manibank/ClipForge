@@ -129,13 +129,19 @@ def record_timing(
     prof_data = data.setdefault(profile_name, {})
     entry = prof_data.get(stage)
     if isinstance(entry, dict) and entry.get("samples", 0) > 0:
-        old_rate = float(entry.get("sec_per_media_min", rate))
-        new_rate = round(0.7 * old_rate + 0.3 * rate, 3)
+        recent = [float(v) for v in entry.get("recent", []) if v]
+        recent = (recent + [round(rate, 3)])[-5:]
+        new_rate = round(sum(recent) / len(recent), 3)
         samples = int(entry["samples"]) + 1
     else:
+        recent = [round(rate, 3)]
         new_rate = round(rate, 3)
         samples = 1
-    prof_data[stage] = {"sec_per_media_min": new_rate, "samples": samples}
+    prof_data[stage] = {
+        "sec_per_media_min": new_rate,
+        "samples": samples,
+        "recent": recent,
+    }
     save_timings(path, data)
 
 

@@ -164,6 +164,15 @@ class CommandHandler:
             pass
 
         console.print(f"[cyan]Scanning source (transcribing, computing signals, ranking candidates){est_line}...[/cyan]")
+        try:
+            from clipforge.pipeline.transcribe import Transcriber
+            plan = Transcriber(self.cfg).worker_plan()
+            console.print(
+                f"[dim]Whisper: {plan['workers']} workers x {plan['threads']} threads, "
+                f"beam {plan['beam_size']}, model {plan['model']}[/dim]"
+            )
+        except Exception as e:
+            log.debug("Could not print whisper plan: %s", e)
         llm_client = None
         llm_manager = self.state.get("llm_manager")
         try:

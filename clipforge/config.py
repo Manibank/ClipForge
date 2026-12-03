@@ -102,6 +102,9 @@ class WhisperConfig(BaseModel):
     chunk_len_s: int = 300
     chunk_overlap_s: int = 10
     device: str = "cpu"
+    workers: int = 4
+    threads: int = 0        # 0 = max(1, cpu_count // workers)
+    beam_size: int = 1
 
 
 class AMFConfig(BaseModel):

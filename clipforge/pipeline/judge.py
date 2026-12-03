@@ -304,6 +304,16 @@ Never accept a clip that starts or ends mid-sentence. Do not add clip ideas; onl
 """
 
 
+CONTEXT_GATE_LENIENT = (
+    "\n\nRULES FOR LIVE-STREAM CLIPS: Missing background story is acceptable and must NOT make a clip incomplete. "
+    "Set complete=true when a viewer can understand the main moment (the joke, reaction, fight or payoff) from the clip itself. "
+    "Set complete=false ONLY if the clip starts with an unfinished sentence fragment, or the key line or punchline is cut off before it finishes. "
+    "If the end is cut off, set extend_end_s (at most 6) and extend_start_s=0. "
+    "If the start is a fragment, set extend_start_s (at most 4) and extend_end_s=0. "
+    "Never ask for more setup just because earlier events are unknown."
+)
+
+
 def context_gate_judgment(
     judgment: ClipJudgment,
     transcript: TranscriptResult,
@@ -348,7 +358,7 @@ def context_gate_judgment(
         )
         parsed, _ = llm_client.chat_structured(
             messages=[
-                {"role": "system", "content": CONTEXT_GATE_PROMPT},
+                {"role": "system", "content": CONTEXT_GATE_PROMPT + CONTEXT_GATE_LENIENT},
                 {"role": "user", "content": user_msg},
             ],
             schema=ContextCheck,
@@ -373,6 +383,16 @@ def context_gate_judgment(
         if parsed.complete:
             judgment.start = round(max(0.0, start), 2)
             judgment.end = round(min(source_dur, end), 2)
+            return judgment
+
+        if float(parsed.extend_start_s) > 0.0 and float(parsed.extend_end_s) <= 0.0:
+            # Only background is missing: normal for live-stream clips. Keep the clip,
+            # nudge the start back a little and re-snap, but do not fail it.
+            ns = max(0.0, start - min(float(parsed.extend_start_s), 4.0))
+            ns, ne, _ = snap_to_sentence_boundaries(ns, end, transcript, source_dur, min_dur=min_s, max_dur=max_s)
+            judgment.start = round(max(0.0, ns), 2)
+            judgment.end = round(min(source_dur, ne), 2)
+            log.info("Context gate %s: only background missing, accepting clip", judgment.candidate_id)
             return judgment
 
         new_start = max(0.0, start - min(max(0.0, float(parsed.extend_start_s)), extend_cap_s))

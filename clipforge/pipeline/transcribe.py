@@ -150,7 +150,7 @@ def clean_words(words: List[WordItem]) -> List[WordItem]:
 
 def format_seconds_mmss(seconds: float) -> str:
     """Format seconds as MM:SS.cs (minutes roll over, e.g. 1140.0 -> '19:00.0')."""
-    t = max(0.0, float(seconds))
+    t = round(max(0.0, float(seconds)), 1)
     total_min = int(t // 60)
     sec = t - total_min * 60
     return f"{total_min:02d}:{sec:04.1f}"

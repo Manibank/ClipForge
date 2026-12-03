@@ -356,3 +356,19 @@ def test_ytdlp_receives_ffmpeg_location(tmp_path, monkeypatch):
 
     assert any(o.get("ffmpeg_location") == str(ff_dir) for o in captured)
     assert mp4.exists()
+
+
+def test_lenient_url_detection_and_normalize():
+    from clipforge.pipeline.ingest import looks_like_url, normalize_ingest_target
+    assert looks_like_url("www.youtube.com/watch?v=x")
+    assert looks_like_url("youtube.com/watch?v=x")
+    assert looks_like_url("m.youtube.com/watch?v=x")
+    assert looks_like_url("youtu.be/abc")
+    assert looks_like_url("twitch.tv/videos/1")
+    assert looks_like_url("clips.twitch.tv/Abc")
+    assert not looks_like_url("not a url")
+    kind, norm = normalize_ingest_target("www.youtube.com/watch?v=x")
+    assert kind == "url" and norm == "https://www.youtube.com/watch?v=x"
+    kind, msg = normalize_ingest_target("definitely_not_a_file_or_url")
+    assert kind == "invalid"
+    assert "https://" in msg

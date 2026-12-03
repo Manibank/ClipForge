@@ -75,10 +75,48 @@ class DownloadTimeoutError(IngestError):
     pass
 
 
+_URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_DOMAIN_LIKE_RE = re.compile(
+    r"^(?:www\.)?(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::\d+)?(?:[/?#]|$)"
+)
+
+
 def is_url(target: str) -> bool:
     """Return True if target looks like an HTTP(S) or streaming URL."""
-    t = target.strip()
-    return bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", t))
+    return bool(_URL_SCHEME_RE.match(target.strip()))
+
+
+def looks_like_url(target: str) -> bool:
+    """Lenient URL detection for /ingest: scheme URL, www.*, or domain.tld/path."""
+    t = target.strip().strip("\"'")
+    if not t:
+        return False
+    if _URL_SCHEME_RE.match(t):
+        return True
+    if t.lower().startswith("www."):
+        return True
+    return bool(_DOMAIN_LIKE_RE.match(t))
+
+
+def normalize_ingest_target(raw: str) -> tuple[str, str]:
+    """
+    Classify an ingest target.
+    Returns ("file", path_str), ("url", normalized_url), or ("invalid", message).
+    """
+    cleaned = raw.strip().strip("\"'")
+    if not cleaned or cleaned == "--copy":
+        return ("invalid", "Empty ingest target.")
+    p = Path(cleaned)
+    if p.exists():
+        return ("file", cleaned)
+    if is_url(cleaned):
+        return ("url", cleaned)
+    if looks_like_url(cleaned):
+        return ("url", "https://" + cleaned.lstrip("/"))
+    return (
+        "invalid",
+        "Not a file or URL. For links, paste the full address starting with https://",
+    )
 
 
 def expand_ingest_targets(args: List[str]) -> Tuple[List[str], bool]:

@@ -57,42 +57,48 @@ class CommandHandler:
     def _cmd_not_ready(self, args: List[str]) -> None:
         console.print("[yellow]This command is available from Phase 2 onwards.[/yellow]")
 
-    def _cmd_ingest(self, args: List[str]) -> None:
+    def ingest_targets(self, args: List[str]) -> List[tuple[str, str, str]]:
+        """
+        Ingest one or more targets. Returns list of (target, status, detail).
+        Used by /ingest and by REPL/chat routing.
+        """
         if not args:
             console.print("[red]Usage:[/red] /ingest <path|url|urls.txt> [...] [--copy]")
-            return
+            return []
         proj = self.state.get("project_name")
         if not proj:
             console.print("[red]No project open. Create or open one with /new or /open first.[/red]")
-            return
+            return []
 
-        from clipforge.pipeline.ingest import expand_ingest_targets, is_url
+        from clipforge.pipeline.ingest import expand_ingest_targets, normalize_ingest_target
         from clipforge.pipeline.manager import PipelineManager
 
         targets, copy_src = expand_ingest_targets(args)
         if not targets:
             console.print("[red]No valid ingest targets found.[/red]")
-            return
+            return []
 
-        pm = PipelineManager(self.cfg, proj)
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
         batch = len(targets) > 1
-        results = []
+        results: List[tuple[str, str, str]] = []
 
         for target in targets:
-            if not is_url(target):
-                p = Path(target)
-                if not p.exists():
-                    msg = f"File not found: {target}"
-                    console.print(f"[red]{msg}[/red]")
-                    results.append((target, "FAIL", msg))
-                    if not batch:
-                        return
-                    continue
-                console.print(f"[cyan]Ingesting {p.name}...[/cyan]")
-                ingest_arg: Path | str = p
+            kind, normalized = normalize_ingest_target(target)
+            if kind == "invalid":
+                console.print(f"[red]{normalized}[/red]")
+                results.append((target, "FAIL", normalized))
+                if not batch:
+                    return results
+                continue
+
+            if kind == "file":
+                ingest_arg: Path | str = Path(normalized)
+                console.print(f"[cyan]Ingesting {ingest_arg.name}...[/cyan]")
             else:
-                console.print(f"[cyan]Ingesting URL:[/cyan] {target}")
-                ingest_arg = target
+                ingest_arg = normalized
+                console.print(f"[cyan]Ingesting URL:[/cyan] {normalized}")
+                if normalized != target.strip().strip("\"'"):
+                    console.print(f"[dim]Normalized URL to {normalized}[/dim]")
 
             try:
                 meta = pm.ingest(ingest_arg, copy_source=copy_src)
@@ -101,12 +107,12 @@ class CommandHandler:
                     f"[green]Ingested successfully![/green] Source ID: [cyan]{meta.source_id}[/cyan], "
                     f"duration: {meta.duration_s:.1f}s, resolution: {res_str}"
                 )
-                results.append((target, "OK", f"{meta.source_id} ({meta.duration_s:.1f}s)"))
+                results.append((normalized, "OK", f"{meta.source_id} ({meta.duration_s:.1f}s, {res_str})"))
             except Exception as e:
-                console.print(f"[red]Ingest failed for {target}:[/red] {e}")
-                results.append((target, "FAIL", str(e)))
+                console.print(f"[red]Ingest failed for {normalized}:[/red] {e}")
+                results.append((normalized, "FAIL", str(e)))
                 if not batch:
-                    return
+                    return results
 
         if batch:
             t = Table(title="Batch Ingest Summary", show_header=True, header_style="bold cyan")
@@ -117,6 +123,10 @@ class CommandHandler:
                 st_fmt = "[green]OK[/green]" if st == "OK" else "[red]FAIL[/red]"
                 t.add_row(tgt, st_fmt, detail)
             console.print(t)
+        return results
+
+    def _cmd_ingest(self, args: List[str]) -> None:
+        self.ingest_targets(args)
 
     def _cmd_scan(self, args: List[str]) -> None:
         proj = self.state.get("project_name")

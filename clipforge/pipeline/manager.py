@@ -30,15 +30,26 @@ class PipelineManager:
         self.last_timings: Dict[str, float] = {}
 
     def ingest(self, target: Path | str, copy_source: bool = False) -> SourceMetadata:
-        if isinstance(target, str) and is_url(target):
+        from clipforge.pipeline.ingest import normalize_ingest_target
+
+        if isinstance(target, Path):
+            normalized_target: Path | str = target
+            kind = "file"
+        else:
+            kind, normalized = normalize_ingest_target(str(target))
+            if kind == "invalid":
+                raise RuntimeError(normalized)
+            normalized_target = normalized if kind == "url" else Path(normalized)
+
+        if kind == "url":
             meta, wav_path = ingest_url(
-                url=target,
+                url=str(normalized_target),
                 work_dir=self.work_dir,
                 cfg=self.cfg,
             )
         else:
             meta, wav_path = ingest_source(
-                file_path=Path(target),
+                file_path=Path(normalized_target),
                 work_dir=self.work_dir,
                 cfg=self.cfg,
                 copy_source=copy_source,

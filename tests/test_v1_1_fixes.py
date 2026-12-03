@@ -42,7 +42,7 @@ from clipforge.pipeline.timings import (
     parse_ffmpeg_progress_line,
     record_timing,
 )
-from clipforge.pipeline.transcribe import SegmentItem, TranscriptResult, WordItem
+from clipforge.pipeline.transcribe import SegmentItem, TranscriptResult, WordItem, clean_words, format_seconds_mmss
 from clipforge.ui.commands import CommandHandler
 
 
@@ -375,6 +375,64 @@ def test_lenient_url_detection_and_normalize():
     kind, msg = normalize_ingest_target("definitely_not_a_file_or_url")
     assert kind == "invalid"
     assert "https://" in msg
+
+
+# --- Word cleanup: dirty whisper token lists must become clean words ---
+
+def test_clean_words_merges_clitics_and_drops_punct_only():
+    words = [
+        WordItem("I", 0.0, 0.2),
+        WordItem("'m", 0.2, 0.5),
+        WordItem("My", 1.0, 1.2),
+        WordItem("bad", 1.2, 1.5),
+        WordItem(".", 1.5, 1.55),
+        WordItem("[music]", 2.0, 2.1),
+    ]
+    cleaned = clean_words(words)
+    assert [w.word for w in cleaned] == ["I'm", "My", "bad."]
+    assert cleaned[0].end == pytest.approx(0.5)
+    assert cleaned[2].word == "bad."
+
+
+def test_clean_words_merges_subword_continuations():
+    words = [
+        WordItem("##m", 0.0, 0.3),
+        WordItem("##oney", 0.3, 0.6),
+    ]
+    cleaned = clean_words(words)
+    assert [w.word for w in cleaned] == ["money"]
+
+
+def test_clean_words_does_not_merge_normal_adjacent_words():
+    words = [
+        WordItem("what", 0.0, 0.2),
+        WordItem("the", 0.2, 0.45),
+        WordItem("deal", 0.45, 0.7),
+    ]
+    cleaned = clean_words(words)
+    assert [w.word for w in cleaned] == ["what", "the", "deal"]
+
+
+def test_transcript_words_are_cleaned():
+    tr = TranscriptResult(
+        source_id="s1",
+        duration_s=10.0,
+        segments=[
+            SegmentItem(
+                id=0, start=0.0, end=10.0,
+                text="I 'm My bad .",
+                words=[WordItem("I", 0.0, 0.2), WordItem("'m", 0.2, 0.5), WordItem("My", 1.0, 1.2),
+                       WordItem("bad", 1.2, 1.5), WordItem(".", 1.5, 1.55)],
+            ),
+        ],
+    )
+    assert [w.word for w in tr.words] == ["I'm", "My", "bad."]
+
+
+def test_format_seconds_mmss_rolls_minutes():
+    assert format_seconds_mmss(1140.0) == "19:00.0"
+    assert format_seconds_mmss(18.4) == "00:18.4"
+    assert format_seconds_mmss(45.3) == "00:45.3"
 
 
 def test_ingest_source_tool(tmp_path):

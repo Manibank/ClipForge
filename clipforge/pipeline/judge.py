@@ -30,7 +30,7 @@ from clipforge.pipeline.candidates import (
     snap_to_sentence_boundaries,
     verify_quote_in_transcript,
 )
-from clipforge.pipeline.transcribe import TranscriptResult
+from clipforge.pipeline.transcribe import TranscriptResult, is_punct_only
 
 log = get_logger("pipeline.judge")
 
@@ -66,7 +66,16 @@ def render_taxonomy_prompt(taxonomy: Dict[str, Any]) -> str:
 
 
 def _transcript_text(transcript: TranscriptResult) -> str:
-    return " ".join(seg.text for seg in transcript.segments if seg.text).strip()
+    """Cleaned word-level transcript text used for quoting and judging."""
+    words = transcript.words
+    parts = []
+    for w in words:
+        txt = (w.word or "").strip()
+        if not txt or is_punct_only(txt):
+            continue
+        if txt not in parts:
+            parts.append(txt)
+    return " ".join(parts).strip()
 
 
 def _window_text(transcript: TranscriptResult, start: float, end: float) -> str:

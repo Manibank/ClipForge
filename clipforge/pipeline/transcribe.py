@@ -54,7 +54,118 @@ class TranscriptResult:
         all_words: List[WordItem] = []
         for s in self.segments:
             all_words.extend(s.words)
-        return all_words
+        return clean_words(all_words)
+
+    @property
+    def text(self) -> str:
+        """Cleaned, whitespace-normalized transcript text built from word timings."""
+        return " ".join(w.word.strip() for w in self.words if w.word and not is_punct_only(w.word))
+
+
+SPECIAL_WORD_TOKENS = {
+    "[music]", "[laughter]", "[applause]", "[breath]", "[cough]", "[silence]",
+    "[beg]", "[end]", "[pause]", "[noise]", "[static]",
+}
+
+_CLITIC_STARTS = ("'", "’", "`")
+_PUNCT_CHARS = " .,!?;:()[]{}<>\"'“”‘’“”*-_/\\n\t"
+
+
+def clean_word_token(token: str) -> str:
+    """Strip whisper special tokens / empty entries, keep the spoken text."""
+    t = (token or "").strip()
+    if not t:
+        return ""
+    if t.lower() in SPECIAL_WORD_TOKENS or (t.startswith("[") and t.endswith("]")):
+        return ""
+    return t
+
+
+def is_punct_only(text: str) -> bool:
+    core = (text or "").strip(_PUNCT_CHARS)
+    return len(core) == 0
+
+
+def clean_words(words: List[WordItem]) -> List[WordItem]:
+    """
+    Rebuild clean words from possibly dirty Whisper token lists.
+
+    - Drops empty / special tokens (music, laughter, ...).
+    - Merges clitic splits onto the previous word ("I" + "'m" -> "I'm").
+    - Merges subword / hyphen continuations ("low-" + "key" -> "low-key", "##m" + "##oney" -> "money").
+    - Attaches punctuation-only tokens ("bad" + "." -> "bad.").
+    - Deduplicates doubled words.
+    - Word start = first token start, end = last token end.
+    """
+    cleaned: List[WordItem] = []
+    for w in words or []:
+        text = clean_word_token(w.word)
+        start, end = float(w.start), float(w.end)
+        if not text:
+            continue
+        if is_punct_only(text):
+            # Punctuation belongs to the preceding word; drop it when there is none.
+            if cleaned:
+                p = cleaned[-1]
+                core = p.word.rstrip(_PUNCT_CHARS)
+                tail = text.strip()
+                cleaned[-1] = WordItem(
+                    word=core + tail,
+                    start=p.start,
+                    end=max(p.end, end),
+                    confidence=p.confidence,
+                )
+            continue
+
+        t = text.strip()
+        subword = t.startswith("#")
+        if subword:
+            t = t.lstrip("#").strip()
+        merge_into_prev = False
+        if cleaned:
+            p = cleaned[-1]
+            merge_into_prev = (
+                bool(t) and t[:1] in _CLITIC_STARTS
+                or subword
+                or p.word.endswith("-")
+                or p.word[-1:] in "'’"
+            )
+        if merge_into_prev and cleaned:
+            p = cleaned[-1]
+            p.word = p.word + t
+            p.end = max(p.end, end)
+        else:
+            cleaned.append(WordItem(word=t, start=start, end=end, confidence=float(w.confidence or 1.0)))
+
+    out: List[WordItem] = []
+    seen = set()
+    for w in cleaned:
+        key = (round(float(w.start), 3), (w.word or "").strip().lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(w)
+    return out
+
+
+def format_seconds_mmss(seconds: float) -> str:
+    """Format seconds as MM:SS.cs (minutes roll over, e.g. 1140.0 -> '19:00.0')."""
+    t = max(0.0, float(seconds))
+    total_min = int(t // 60)
+    sec = t - total_min * 60
+    return f"{total_min:02d}:{sec:04.1f}"
+
+
+def format_ass_timestamp(seconds: float) -> str:
+    """Format seconds into ASS timestamp H:MM:SS.cc"""
+    seconds = max(0.0, seconds)
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    cs = int(round((seconds - int(seconds)) * 100))
+    if cs >= 100:
+        cs = 99
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
 def _find_whisper_bin(cfg: ClipForgeConfig) -> Optional[Path]:
@@ -194,9 +305,10 @@ class Transcriber:
             "-f", str(audio_chunk),
             "-oj",  # Output JSON
             "-of", str(out_prefix),
-            "-ml", "1",  # Max segment length in chars for finer word timing
+            "-ml", "0",  # Max segment length in chars (0 = unlimited); -sow splits on words, not tokens
             "-t", str(self.threads_per_worker()),
             "-bs", str(max(1, int(getattr(self.cfg.whisper, "beam_size", 1) or 1))),
+            "-sow",  # split on word rather than token -> clean whole words ("money", not "m"+"oney")
         ]
         if self.cfg.whisper.language != "auto":
             cmd += ["-l", self.cfg.whisper.language]
@@ -261,7 +373,7 @@ class Transcriber:
                             end=min(s_end, s_start + (i + 1) * dur_per_word),
                         ))
 
-            segments.append(SegmentItem(id=seg_idx, start=s_start, end=s_end, text=text, words=words))
+            segments.append(SegmentItem(id=seg_idx, start=s_start, end=s_end, text=text, words=clean_words(words)))
             seg_idx += 1
 
         return segments
@@ -288,7 +400,7 @@ class Transcriber:
                     start=s["start"],
                     end=s["end"],
                     text=s["text"],
-                    words=[WordItem(**w) for w in s.get("words", [])],
+                    words=clean_words([WordItem(**w) for w in s.get("words", [])]),
                 )
                 for s in data.get("segments", [])
             ]
@@ -320,7 +432,7 @@ class Transcriber:
                     results[chunk_idx] = [
                         SegmentItem(
                             id=s["id"], start=s["start"], end=s["end"], text=s["text"],
-                            words=[WordItem(**w) for w in s.get("words", [])],
+                            words=clean_words([WordItem(**w) for w in s.get("words", [])]),
                         )
                         for s in json.load(f)
                     ]

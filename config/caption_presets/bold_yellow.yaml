@@ -1,0 +1,20 @@
+preset: bold_yellow
+font: Arial Black                 # Standard on Windows; Arial fallback if missing
+font_size: 84
+outline_width: 6
+outline_color: "000000"
+primary_color: "FFFFFF"
+secondary_color: "FFD700"         # Gold
+shadow_depth: 2
+shadow_color: "000000"
+bold: true
+italic: false
+uppercase: true
+words_per_line: 3
+position: lower_third
+karaoke: true
+margin_v: 140
+margin_h: 60
+alignment: 2
+emphasis_scale: 1.22
+emphasis_color: "FFD700"

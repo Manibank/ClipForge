@@ -118,7 +118,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "set_layout",
-                    "description": "Change 9:16 layout mode (center_crop, blur_fit, stacked, face_follow)",
+                    "description": "Change 9:16 layout mode (auto, split, pip, blurfill, center_crop, stacked)",
                     "parameters": SetLayoutArgs.model_json_schema(),
                 },
             },
@@ -349,12 +349,17 @@ class ToolRegistry:
                 if not meta_file.exists():
                     return False, None, f"Metadata missing for source {spec.source_id}"
                 meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                src_w = int((meta.get("video") or {}).get("width", 1920) or 1920)
+                src_h = int((meta.get("video") or {}).get("height", 1080) or 1080)
                 out = render_clip(
                     source_path=Path(meta["file_path"]),
                     spec=spec,
                     ass_path=None,
                     output_dir=self.proj_dir / "renders",
                     cfg=self.cfg,
+                    source_width=src_w,
+                    source_height=src_h,
+                    work_dir=self.proj_dir / "work" / spec.source_id,
                 )
                 res = {"rendered_path": str(out)}
                 log_tool_call(tool_name, arguments, res, ok=True)

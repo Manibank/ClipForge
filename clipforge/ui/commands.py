@@ -6,7 +6,7 @@ Phase 1+ will add: /ingest, /scan, /candidates, /preview, /clip, /render, etc.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from rich.console import Console
 from rich.table import Table
@@ -39,6 +39,7 @@ class CommandHandler:
             "/preview": self._cmd_preview,
             "/clip": self._cmd_clip,
             "/render": self._cmd_render,
+            "/facecam": self._cmd_facecam,
             "/attach": self._cmd_attach,
             "/assets": self._cmd_assets,
             "/notes": self._cmd_notes,
@@ -236,7 +237,92 @@ class CommandHandler:
         if not args:
             console.print("[red]Usage:[/red] /preview <candidate_or_clip_id>")
             return
-        console.print(f"[cyan]Cutting quick preview for {args[0]}...[/cyan]")
+        self._render_targets(args, preview=True)
+
+    def _cmd_facecam(self, args: List[str]) -> None:
+        """Show, set, disable, or redetect the streamer facecam rectangle."""
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        from clipforge.pipeline.facecam import (
+            detect_facecam,
+            load_facecam,
+            region_from_values,
+            save_facecam,
+            facecam_cache_path,
+            probe_video_size,
+        )
+        from clipforge.pipeline.manager import PipelineManager
+
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
+        source_id, video_path = self._current_source(pm)
+        if not source_id or not video_path:
+            console.print("[red]No ingested source found. Run /ingest first.[/red]")
+            return
+        work_dir = pm.work_dir / source_id
+
+        if args and args[0].lower() == "off":
+            save_facecam(work_dir, None)
+            console.print("[yellow]Facecam disabled for this source. Layout will use blurfill.[/yellow]")
+            return
+
+        if args and args[0].lower() == "auto":
+            if facecam_cache_path(work_dir).exists():
+                facecam_cache_path(work_dir).unlink()
+            region = detect_facecam(Path(video_path), self.cfg, work_dir, force=True)
+            if region:
+                console.print(
+                    f"[green]Facecam detected:[/green] {region.corner} "
+                    f"x={region.x:.3f} y={region.y:.3f} w={region.w:.3f} h={region.h:.3f} "
+                    f"({region.confidence:.0%} of {region.samples} samples)"
+                )
+            else:
+                console.print("[yellow]No stable facecam found; using blurfill.[/yellow]")
+            return
+
+        if args:
+            try:
+                values = [float(v) for v in args[:4]]
+                if len(values) != 4:
+                    raise ValueError
+                width, height = probe_video_size(Path(video_path), self.cfg)
+                region = region_from_values(values, width, height)
+                save_facecam(work_dir, region)
+                console.print(
+                    f"[green]Facecam set:[/green] x={region.x:.3f} y={region.y:.3f} "
+                    f"w={region.w:.3f} h={region.h:.3f}"
+                )
+            except Exception:
+                console.print("[red]Usage:[/red] /facecam <x> <y> <w> <h> | /facecam auto | /facecam off")
+            return
+
+        region = load_facecam(work_dir)
+        if region:
+            console.print(
+                f"Facecam: [cyan]{region.corner}[/cyan] "
+                f"x={region.x:.3f} y={region.y:.3f} w={region.w:.3f} h={region.h:.3f} "
+                f"({region.method}, confidence {region.confidence:.0%})"
+            )
+        else:
+            console.print("[yellow]No facecam cached (or it is off). Use /facecam auto to detect.[/yellow]")
+
+    def _current_source(self, pm: Any) -> tuple[Optional[str], Optional[str]]:
+        """Return the first project source id and its file path."""
+        import json as _json
+        proj_json = pm.proj_dir / "project.json"
+        if not proj_json.exists():
+            return None, None
+        data = _json.loads(proj_json.read_text(encoding="utf-8"))
+        sources = data.get("sources", [])
+        if not sources:
+            return None, None
+        sid = sources[0].get("source_id")
+        meta_file = pm.work_dir / sid / "metadata.json"
+        if not meta_file.exists():
+            return sid, None
+        meta = _json.loads(meta_file.read_text(encoding="utf-8"))
+        return sid, meta.get("file_path")
 
     def _cmd_clip(self, args: List[str]) -> None:
         if not args:
@@ -259,6 +345,9 @@ class CommandHandler:
         if not args:
             console.print("[red]Usage:[/red] /render <clip_id|all|top N>")
             return
+        self._render_targets(args, preview=False)
+
+    def _render_targets(self, args: List[str], preview: bool = False) -> None:
         proj = self.state.get("project_name")
         if not proj:
             console.print("[red]No project open. Create or open one first.[/red]")
@@ -334,6 +423,8 @@ class CommandHandler:
                     cfg=self.cfg,
                     source_width=src_w,
                     source_height=src_h,
+                    preview=preview,
+                    work_dir=pm.work_dir / spec.source_id,
                 )
                 rendered_paths.append(out)
                 console.print(f"[green]Rendered:[/green] {out}")

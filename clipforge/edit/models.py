@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
-LayoutMode = Literal["center_crop", "blur_fit", "stacked", "face_follow"]
+LayoutMode = Literal[
+    "auto", "center_crop", "blur_fit", "blurfill", "stacked", "face_follow",
+    "split", "pip",
+]
 PositionAnchor = Literal["top_left", "top_right", "bottom_left", "bottom_right", "center", "lower_third"]
 
 
@@ -19,10 +22,12 @@ class TrimSilenceSpec(BaseModel):
 
 
 class LayoutSpec(BaseModel):
-    mode: LayoutMode = "center_crop"
+    mode: LayoutMode = "auto"
     crop_x: float = 0.5  # 0.0 left to 1.0 right
     zoom: float = 1.0
     facecam_region: Optional[PositionAnchor] = None
+    # Normalized [x, y, w, h] in source frame; None = use cached detection
+    facecam_rect: Optional[List[float]] = None
 
 
 class CaptionsSpec(BaseModel):

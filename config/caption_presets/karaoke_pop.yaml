@@ -1,0 +1,20 @@
+preset: karaoke_pop
+font: Impact                      # Standard on Windows; Arial fallback if missing
+font_size: 92
+outline_width: 7
+outline_color: "000000"
+primary_color: "FFFFFF"
+secondary_color: "FFFF00"         # Yellow
+shadow_depth: 2
+shadow_color: "000000"
+bold: true
+italic: false
+uppercase: true
+words_per_line: 2
+position: lower_third
+karaoke: true
+margin_v: 150
+margin_h: 56
+alignment: 2
+emphasis_scale: 1.18
+emphasis_color: "FFFF00"

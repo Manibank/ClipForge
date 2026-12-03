@@ -105,9 +105,25 @@ reframe:
 
 captions:
   default_preset: bold_karaoke
+  style: bold_yellow              # clean | bold_yellow | karaoke_pop
   burn_in: true
   words_per_line: 3
   uppercase: true
+  max_lines: 2
+  font: null                      # preset font, safe Arial fallback
+  safe_margin_v: 120              # keeps captions below the facecam
+  emphasis_words: [insane, unbelievable, impossible, clutch, headshot, ace, wipe,
+                   legendary, crazy, unreal, holy, clip, rekt, destroyed, collateral,
+                   no-scope, noscope, wtf, omg, pog, poggers, sheesh, cinema,
+                   jackpot, miracle, comeback]
+
+layout:
+  default: auto                   # auto | split | pip | blurfill | center_crop | stacked
+  facecam_corner: top_right
+  pip_scale: 0.28
+  split_face_ratio: 0.35
+  sample_frames: 12
+  min_face_hits: 3
 
 scheduler:
   max_cpu_workers: 1             # Concurrent CPU-only jobs

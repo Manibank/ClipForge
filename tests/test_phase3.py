@@ -119,7 +119,7 @@ class TestCommandBuilder:
         filter_idx = args.index("-filter_complex")
         fg = args[filter_idx + 1]
         assert "boxblur" in fg  # Blur fit active
-        assert "subtitles" in fg  # Subtitles burned in
+        assert "ass=" in fg or "subtitles" in fg  # Subtitles burned in
         assert "drawtext" in fg  # Text overlay active
 
 

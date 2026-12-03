@@ -197,9 +197,29 @@ class ReframeConfig(BaseModel):
 class CaptionsConfig(BaseModel):
     model_config = {"extra": "forbid"}
     default_preset: str = "bold_karaoke"
+    style: str = "bold_yellow"          # clean | bold_yellow | karaoke_pop
     burn_in: bool = True
     words_per_line: int = 3
     uppercase: bool = True
+    max_lines: int = 2
+    font: Optional[str] = None          # None = preset font, with safe Arial fallback
+    safe_margin_v: int = 120            # px from bottom (keeps captions off facecam)
+    emphasis_words: List[str] = Field(default_factory=lambda: [
+        "insane", "unbelievable", "impossible", "clutch", "headshot", "ace",
+        "wipe", "legendary", "crazy", "unreal", "holy", "clip", "rekt",
+        "destroyed", "collateral", "no-scope", "noscope", "wtf", "omg", "pog",
+        "poggers", "sheesh", "cinema", "jackpot", "miracle", "comeback",
+    ])
+
+
+class LayoutConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+    default: str = "auto"               # auto | split | pip | blurfill | center_crop | stacked
+    facecam_corner: str = "top_right"   # fallback corner when detection is ambiguous
+    pip_scale: float = 0.28             # facecam width as fraction of output width
+    split_face_ratio: float = 0.35      # facecam share of vertical canvas in split layout
+    sample_frames: int = 12             # frames sampled across the source for facecam detection
+    min_face_hits: int = 3              # consistent detections required to trust a facecam
 
 
 class SchedulerConfig(BaseModel):
@@ -238,6 +258,7 @@ class ClipForgeConfig(BaseModel):
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
     reframe: ReframeConfig = Field(default_factory=ReframeConfig)
     captions: CaptionsConfig = Field(default_factory=CaptionsConfig)
+    layout: LayoutConfig = Field(default_factory=LayoutConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 

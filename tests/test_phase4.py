@@ -91,4 +91,4 @@ class TestToolRegistry:
         ok, res, msg = registry.execute("undo", {"clip_id": "k10"})
         assert ok is True
         spec_after_undo = registry.history_mgr.get_current_spec("k10")
-        assert spec_after_undo.layout.mode == "center_crop"
+        assert spec_after_undo.layout.mode == "auto"

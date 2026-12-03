@@ -11,6 +11,7 @@ Builds the argument list for rendering an EditSpec to vertical 9:16 (1080x1920) 
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -25,31 +26,75 @@ from clipforge.pipeline.captions import escape_ffmpeg_filter_path
 log = get_logger("pipeline.render")
 
 
+def _facecam_rect_tuple(facecam_region: Optional[Any]) -> Optional[Tuple[float, float, float, float]]:
+    """Accept FacecamRegion, dict, or (x,y,w,h) and return a normalized tuple."""
+    if facecam_region is None:
+        return None
+    if isinstance(facecam_region, (tuple, list)) and len(facecam_region) >= 4:
+        return tuple(float(v) for v in facecam_region[:4])  # type: ignore[return-value]
+    if isinstance(facecam_region, dict):
+        try:
+            return (
+                float(facecam_region["x"]), float(facecam_region["y"]),
+                float(facecam_region["w"]), float(facecam_region["h"]),
+            )
+        except Exception:
+            return None
+    try:
+        return (float(facecam_region.x), float(facecam_region.y),
+                float(facecam_region.w), float(facecam_region.h))
+    except Exception:
+        return None
+
+
+def _corner_overlay_xy(corner: str) -> Tuple[str, str]:
+    if corner == "top_left":
+        return "40", "40"
+    if corner == "bottom_left":
+        return "40", "H-h-40"
+    if corner == "bottom_right":
+        return "W-w-40", "H-h-40"
+    return "W-w-40", "40"
+
+
 def build_filter_graph(
     spec: EditSpec,
     ass_path: Optional[Path],
     cfg: ClipForgeConfig,
     source_width: int = 1920,
     source_height: int = 1080,
-) -> str:
+    facecam_region: Optional[Any] = None,
+    output_w: Optional[int] = None,
+    output_h: Optional[int] = None,
+) -> Tuple[str, str]:
     """Build the ffmpeg -filter_complex string for 9:16 reframing, overlays, and captions."""
-    filters = []
-    out_w = cfg.ffmpeg.output_width  # 1080
-    out_h = cfg.ffmpeg.output_height  # 1920
+    filters: List[str] = []
+    out_w = int(output_w or cfg.ffmpeg.output_width)  # 1080
+    out_h = int(output_h or cfg.ffmpeg.output_height)  # 1920
 
     mode = spec.layout.mode
+    if mode == "auto":
+        mode = cfg.layout.default if cfg.layout.default != "auto" else ("split" if facecam_region else "blurfill")
+    if mode == "blur_fit":
+        mode = "blurfill"
+    if mode == "face_follow":
+        mode = "center_crop"
+    rect = _facecam_rect_tuple(facecam_region)
+    if mode in ("split", "pip") and not rect:
+        mode = "blurfill"
+
+    zoom = max(1.0, min(2.0, float(spec.layout.zoom or 1.0)))
 
     if mode == "center_crop":
-        # Scale height to 1920, crop 1080 width at crop_x offset
-        # in_h -> 1920 means scaled width is in_w * (1920 / in_h)
-        scaled_w = int(source_width * (out_h / max(1, source_height)))
+        scaled_w = int(source_width * (out_h / max(1, source_height)) * zoom)
+        scaled_h = int(out_h * zoom)
         crop_x_expr = f"(in_w-{out_w})*{spec.layout.crop_x}"
-        v_filter = f"[0:v]scale={scaled_w}:{out_h},crop={out_w}:{out_h}:{crop_x_expr}:0[base]"
+        v_filter = f"[0:v]scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:{crop_x_expr}:(in_h-{out_h})/2[base]"
         filters.append(v_filter)
         cur_v = "[base]"
 
-    elif mode == "blur_fit":
-        # Background: blurred scaled to fit height/width, Foreground: letterboxed
+    elif mode == "blurfill":
+        # Background: blurred scaled to fill, Foreground: letterboxed gameplay.
         v_filter = (
             f"[0:v]split=2[fg][bg];"
             f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},boxblur=20:5[bgblur];"
@@ -59,8 +104,39 @@ def build_filter_graph(
         filters.append(v_filter)
         cur_v = "[base]"
 
+    elif mode == "split":
+        assert rect is not None
+        fx, fy, fw, fh = rect
+        face_ratio = max(0.20, min(0.50, float(cfg.layout.split_face_ratio)))
+        top_h = int(out_h * face_ratio)
+        bot_h = out_h - top_h
+        v_filter = (
+            f"[0:v]split=2[fc_src][gp_src];"
+            f"[fc_src]crop=iw*{fw:.4f}:ih*{fh:.4f}:iw*{fx:.4f}:ih*{fy:.4f},"
+            f"scale={out_w}:{top_h}:force_original_aspect_ratio=increase,crop={out_w}:{top_h}[fc];"
+            f"[gp_src]scale={out_w}:{bot_h}:force_original_aspect_ratio=increase,crop={out_w}:{bot_h}[gp];"
+            f"[fc][gp]vstack=inputs=2[base]"
+        )
+        filters.append(v_filter)
+        cur_v = "[base]"
+
+    elif mode == "pip":
+        assert rect is not None
+        fx, fy, fw, fh = rect
+        pip_w = max(160, int(out_w * float(cfg.layout.pip_scale)))
+        corner = getattr(cfg.layout, "facecam_corner", "top_right")
+        x_expr, y_expr = _corner_overlay_xy(corner)
+        v_filter = (
+            f"[0:v]split=2[bg_src][fc_src];"
+            f"[bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}[base];"
+            f"[fc_src]crop=iw*{fw:.4f}:ih*{fh:.4f}:iw*{fx:.4f}:ih*{fy:.4f},"
+            f"scale={pip_w}:-1,pad=iw+8:ih+8:4:4:color=white[fc];"
+            f"[base][fc]overlay={x_expr}:{y_expr}[out]"
+        )
+        filters.append(v_filter)
+        cur_v = "[out]"
+
     elif mode == "stacked":
-        # Top 60% gameplay, bottom 40% facecam (or vice versa)
         top_h = int(out_h * 0.6)
         bot_h = out_h - top_h
         v_filter = (
@@ -74,8 +150,9 @@ def build_filter_graph(
 
     else:
         # Default center crop
-        scaled_w = int(source_width * (out_h / max(1, source_height)))
-        filters.append(f"[0:v]scale={scaled_w}:{out_h},crop={out_w}:{out_h}:(in_w-{out_w})/2:0[base]")
+        scaled_w = int(source_width * (out_h / max(1, source_height)) * zoom)
+        scaled_h = int(out_h * zoom)
+        filters.append(f"[0:v]scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:(in_w-{out_w})/2:(in_h-{out_h})/2[base]")
         cur_v = "[base]"
 
     # Color adjustments
@@ -86,11 +163,11 @@ def build_filter_graph(
         )
         cur_v = next_v
 
-    # ASS Captions burn-in
+    # ASS Captions burn-in (libass via the dedicated ass filter)
     if spec.captions.enabled and ass_path and ass_path.exists():
         escaped_ass = escape_ffmpeg_filter_path(ass_path)
         next_v = "[capped]"
-        filters.append(f"{cur_v}subtitles=filename='{escaped_ass}'{next_v}")
+        filters.append(f"{cur_v}ass=filename='{escaped_ass}'{next_v}")
         cur_v = next_v
 
     # Overlays
@@ -118,13 +195,20 @@ def build_ffmpeg_render_args(
     source_width: int = 1920,
     source_height: int = 1080,
     ffmpeg_bin: str = "ffmpeg",
+    facecam_region: Optional[Any] = None,
+    preview: bool = False,
+    output_w: Optional[int] = None,
+    output_h: Optional[int] = None,
 ) -> List[str]:
     """
     Construct command list:
     [ffmpeg, -ss, ..., -to, ..., -i, source, -filter_complex, ..., -c:v, encoder, ..., output]
     """
     clip_dur = spec.end - spec.start
-    filter_graph, out_v = build_filter_graph(spec, ass_path, cfg, source_width, source_height)
+    filter_graph, out_v = build_filter_graph(
+        spec, ass_path, cfg, source_width, source_height,
+        facecam_region=facecam_region, output_w=output_w, output_h=output_h,
+    )
 
     cmd = [
         ffmpeg_bin,
@@ -155,14 +239,100 @@ def build_ffmpeg_render_args(
             "-maxrate", cfg.ffmpeg.amf.maxrate,
         ]
     else:
+        preset = "ultrafast" if preview else cfg.ffmpeg.x264.preset
+        crf = 30 if preview else cfg.ffmpeg.x264.crf
         cmd += [
             "-c:v", "libx264",
-            "-preset", cfg.ffmpeg.x264.preset,
-            "-crf", str(cfg.ffmpeg.x264.crf),
+            "-preset", preset,
+            "-crf", str(crf),
         ]
 
     cmd.append(str(output_path))
     return cmd
+
+
+def _load_transcript_words(source_path: Path, work_dir: Optional[Path] = None) -> List[Any]:
+    """Load word timestamps from work/<source_id>/transcript.json."""
+    candidates = []
+    if work_dir:
+        candidates.append(Path(work_dir) / "transcript.json")
+    candidates.append(Path(source_path).parent / "transcript.json")
+    tx = next((p for p in candidates if p.exists()), None)
+    if tx is None:
+        return []
+    try:
+        data = json.loads(tx.read_text(encoding="utf-8"))
+        from clipforge.pipeline.transcribe import WordItem
+        words: List[WordItem] = []
+        for seg in data.get("segments", []):
+            for w in seg.get("words", []):
+                words.append(WordItem(
+                    word=str(w.get("word", "")),
+                    start=float(w.get("start", 0.0)),
+                    end=float(w.get("end", 0.0)),
+                    confidence=float(w.get("confidence", 1.0)),
+                ))
+        return words
+    except Exception as e:
+        log.warning("Could not load transcript words for captions: %s", e)
+        return []
+
+
+def prepare_caption_file(
+    source_path: Path,
+    spec: EditSpec,
+    cfg: ClipForgeConfig,
+    tmp_dir: Path,
+    work_dir: Optional[Path] = None,
+) -> Optional[Path]:
+    """Generate an ASS file for this clip from Whisper word timestamps."""
+    if not spec.captions.enabled or not getattr(cfg.captions, "burn_in", True):
+        return None
+    words = _load_transcript_words(source_path, work_dir=work_dir)
+    if not words:
+        log.info("No word timestamps for %s; captions skipped", spec.clip_id)
+        return None
+    from clipforge.pipeline.captions import generate_ass_file
+
+    style = getattr(cfg.captions, "style", None) or spec.captions.preset or "bold_yellow"
+    layout_mode = spec.layout.mode
+    if layout_mode == "auto":
+        layout_mode = cfg.layout.default
+    margin_v = int(getattr(cfg.captions, "safe_margin_v", 120))
+    if layout_mode == "split":
+        # Keep captions in the gameplay half, never on the facecam.
+        margin_v = max(margin_v, 160)
+    ass_path = tmp_dir / f"{spec.clip_id}_v{spec.version}_captions.ass"
+    return generate_ass_file(
+        words=words,
+        clip_start=spec.start,
+        clip_end=spec.end,
+        output_ass=ass_path,
+        preset_name=style,
+        size_pct=spec.captions.size_pct,
+        words_per_line=int(getattr(cfg.captions, "words_per_line", 3)),
+        uppercase=bool(getattr(cfg.captions, "uppercase", True)),
+        margin_v=margin_v,
+        max_lines=int(getattr(cfg.captions, "max_lines", 2)),
+        emphasis_words=list(getattr(cfg.captions, "emphasis_words", [])),
+        font_override=getattr(cfg.captions, "font", None),
+    )
+
+
+def resolve_facecam_region(
+    source_path: Path,
+    spec: EditSpec,
+    cfg: ClipForgeConfig,
+    work_dir: Optional[Path] = None,
+) -> Optional[Any]:
+    """Use an explicit spec rect, then the cached detection, then auto-detect."""
+    if spec.layout.facecam_rect:
+        return tuple(spec.layout.facecam_rect)
+    from clipforge.pipeline.facecam import detect_facecam, facecam_cache_path, load_facecam
+    wd = Path(work_dir) if work_dir else Path(source_path).parent
+    if facecam_cache_path(wd).exists():
+        return load_facecam(wd)
+    return detect_facecam(Path(source_path), cfg, wd)
 
 
 def render_clip(
@@ -173,16 +343,19 @@ def render_clip(
     cfg: ClipForgeConfig,
     source_width: int = 1920,
     source_height: int = 1080,
+    preview: bool = False,
+    work_dir: Optional[Path] = None,
 ) -> Path:
     """
-    Render clip with temporary file safety and encoder fallback (AMF -> libx264).
-    Returns final Path of rendered MP4.
+    Render clip with burnt-in captions, automatic facecam layout, temporary file
+    safety, and encoder fallback (AMF -> libx264). Returns final Path of the MP4.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     tmp_dir = resolve(cfg.disk.temp_dir)
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    final_name = f"{spec.clip_id}_{spec.type}_v{spec.version}.mp4"
+    suffix = "_preview" if preview else ""
+    final_name = f"{spec.clip_id}_{spec.type}_v{spec.version}{suffix}.mp4"
     final_output = output_dir / final_name
     temp_output = tmp_dir / f"rendering_{final_name}"
 
@@ -190,8 +363,14 @@ def render_clip(
     found_ff = find_tool_bin(cfg, tools_subdir="ffmpeg", bin_subdir="ffmpeg", names=["ffmpeg.exe", "ffmpeg"])
     ffmpeg_bin = str(found_ff) if found_ff else "ffmpeg"
 
+    # Captions are generated from the clip's own cut times unless explicitly supplied.
+    if spec.captions.enabled and not (ass_path and Path(ass_path).exists()):
+        ass_path = prepare_caption_file(Path(source_path), spec, cfg, tmp_dir, work_dir=work_dir)
+
+    facecam_region = resolve_facecam_region(Path(source_path), spec, cfg, work_dir=work_dir)
+
     # Encoder determination
-    preferred_encoder = cfg.ffmpeg.encoder
+    preferred_encoder = "libx264" if preview else cfg.ffmpeg.encoder
     if preferred_encoder == "auto":
         preferred_encoder = "h264_amf" if cfg.scheduler.exclusive_gpu else "libx264"
 
@@ -221,6 +400,10 @@ def render_clip(
             source_width=source_width,
             source_height=source_height,
             ffmpeg_bin=ffmpeg_bin,
+            facecam_region=facecam_region,
+            preview=preview,
+            output_w=360 if preview else None,
+            output_h=640 if preview else None,
         )
         # Insert -nostats -progress pipe:1 right after ffmpeg_bin
         cmd = [cmd[0], "-nostats", "-progress", "pipe:1", *cmd[1:]]
@@ -229,10 +412,12 @@ def render_clip(
         try:
             with make_rich_progress() as prog, HeartbeatMonitor("rendering", f"ffmpeg ({enc})") as hb:
                 task = prog.add_task(f"Rendering {spec.clip_id} ({enc})", total=clip_dur)
+                # Merge stderr into stdout: a full stderr pipe would deadlock the
+                # reader while ffmpeg is still writing progress to stdout.
                 proc = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                     text=True,
                     encoding="utf-8",
                     errors="replace",
@@ -249,34 +434,38 @@ def render_clip(
 
                 timer = threading.Timer(timeout_s, _kill_on_timeout)
                 timer.start()
+                tail: List[str] = []
                 try:
                     assert proc.stdout is not None
                     for line in proc.stdout:
+                        tail.append(line)
+                        if len(tail) > 80:
+                            tail.pop(0)
                         sec = parse_ffmpeg_progress_line(line)
                         if sec is not None:
                             prog.update(task, completed=min(clip_dur, sec))
                             hb.touch()
-                    stderr_out = proc.stderr.read() if proc.stderr else ""
                     rc = proc.wait()
                 finally:
                     timer.cancel()
+                stderr_out = "".join(tail[-40:])
 
                 if timed_out.is_set():
                     last_err = f"Timed out after {timeout_s}s"
                     log.warning("Encoder %s timed out after %ds; killing and falling back", enc, timeout_s)
                     from clipforge.pipeline.timings import console as _c
-                    _c.print(f"[yellow]⚠ {enc} timed out after {timeout_s}s — falling back to next encoder...[/yellow]")
+                    _c.print(f"[yellow]Warning: {enc} timed out after {timeout_s}s - falling back to next encoder...[/yellow]")
                 elif rc == 0 and temp_output.exists() and temp_output.stat().st_size > 1000:
                     prog.update(task, completed=clip_dur)
                     success = True
                     log.info("Render succeeded with encoder %s", enc)
                     break
                 else:
-                    last_err = stderr_out[-200:] if stderr_out else "Empty output file"
+                    last_err = stderr_out[-400:] if stderr_out else "Empty output file"
                     log.warning("Render with %s failed (rc=%s): %s", enc, rc, last_err)
                     if enc == "h264_amf":
                         from clipforge.pipeline.timings import console as _c
-                        _c.print(f"[yellow]⚠ h264_amf failed ({last_err.splitlines()[-1] if last_err else 'error'}) — falling back to libx264...[/yellow]")
+                        _c.print(f"[yellow]Warning: h264_amf failed - falling back to libx264...[/yellow]")
         except Exception as e:
             last_err = str(e)
             log.warning("Encoder %s exception: %s", enc, e)

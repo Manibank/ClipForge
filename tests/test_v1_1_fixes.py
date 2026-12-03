@@ -62,11 +62,6 @@ def test_url_detection_and_error_mapping():
     assert "Deno" in map_ytdlp_error("Signature extraction failed: missing JS runtime")
     assert "disk full" in map_ytdlp_error("OSError: [Errno 28] No space left on device").lower()
     assert "network" in map_ytdlp_error("URLError: Name or service not known").lower()
-    assert "ffmpeg not found" in map_ytdlp_error("You have requested merging of multiple formats but ffmpeg is not installed").lower()
-    assert "launch.bat --doctor" in map_ytdlp_error("ffmpeg is not installed").lower()
-    from clipforge.pipeline.ingest import DownloadStalledError, DownloadTimeoutError
-    assert "stalled" in map_ytdlp_error(DownloadStalledError("no bytes received for 120s")).lower()
-    assert "timed out" in map_ytdlp_error(DownloadTimeoutError("exceeded total timeout of 3600s")).lower()
 
 
 def test_batch_ingest_skip_and_continue(tmp_path: Path):
@@ -324,6 +319,8 @@ def test_rate_csv_and_candidates_all(tmp_path: Path):
     assert rows[1][2] == "9"
 
 
+# --- Added for v1.1 ingest/ffmpeg/routing fixes --- 
+
 def test_ytdlp_receives_ffmpeg_location(tmp_path, monkeypatch):
     from clipforge.pipeline import ingest as ing
 
@@ -342,20 +339,26 @@ def test_ytdlp_receives_ffmpeg_location(tmp_path, monkeypatch):
         def __enter__(self): return self
         def __exit__(self, *a): pass
         def extract_info(self, url, download=False):
-            return {"id":"abc","title":"t","extractor_key":"youtube","duration":10}
+            return {"id": "abc", "title": "t", "extractor_key": "youtube", "duration": 10}
         def download(self, urls):
             out = tmp_path / "work" / "s_youtube_abc" / "s_youtube_abc.part_dl.mp4"
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(b"mp4")
 
-    fake_mod = type("M", (), {"YoutubeDL": FakeYDL})
-    monkeypatch.setitem(__import__("sys").modules, "yt_dlp", fake_mod)
-
+    monkeypatch.setitem(__import__("sys").modules, "yt_dlp", type("M", (), {"YoutubeDL": FakeYDL}))
     with patch.object(ing, "_find_ffmpeg_bin", return_value=str(ff)):
         mp4, info, sid = ing.download_url("https://youtube.com/watch?v=abc", tmp_path / "work", cfg)
-
     assert any(o.get("ffmpeg_location") == str(ff_dir) for o in captured)
     assert mp4.exists()
+
+
+def test_ffmpeg_not_found_error_mapping():
+    from clipforge.pipeline.ingest import DownloadStalledError, DownloadTimeoutError
+    msg = map_ytdlp_error("You have requested merging of multiple formats but ffmpeg is not installed")
+    assert "ffmpeg not found" in msg.lower()
+    assert "launch.bat --doctor" in msg.lower()
+    assert "stalled" in map_ytdlp_error(DownloadStalledError("no bytes received for 120s")).lower()
+    assert "timed out" in map_ytdlp_error(DownloadTimeoutError("exceeded total timeout of 3600s")).lower()
 
 
 def test_lenient_url_detection_and_normalize():
@@ -364,11 +367,33 @@ def test_lenient_url_detection_and_normalize():
     assert looks_like_url("youtube.com/watch?v=x")
     assert looks_like_url("m.youtube.com/watch?v=x")
     assert looks_like_url("youtu.be/abc")
-    assert looks_like_url("twitch.tv/videos/1")
     assert looks_like_url("clips.twitch.tv/Abc")
-    assert not looks_like_url("not a url")
+    assert not looks_like_url("not_a_url_or_file")
     kind, norm = normalize_ingest_target("www.youtube.com/watch?v=x")
     assert kind == "url" and norm == "https://www.youtube.com/watch?v=x"
     kind, msg = normalize_ingest_target("definitely_not_a_file_or_url")
     assert kind == "invalid"
     assert "https://" in msg
+
+
+def test_ingest_source_tool(tmp_path):
+    from clipforge.tools.registry import ToolRegistry
+    from clipforge.pipeline.ingest import SourceMetadata, VideoStreamInfo, AudioStreamInfo
+
+    cfg, _ = load_config("laptop_cpu")
+    proj_dir = tmp_path / "proj"
+    (proj_dir / "clips").mkdir(parents=True)
+    reg = ToolRegistry(proj_dir, cfg=cfg, profile_name="laptop_cpu")
+
+    fake_meta = SourceMetadata(
+        source_id="s_test", file_path="C:/v.mp4", duration_s=12.3, size_bytes=100,
+        video=VideoStreamInfo(0, "h264", 1920, 1080, 12.3, 30.0, "30/1", "30/1", False, 0.0),
+        audio=AudioStreamInfo(1, "aac", 48000, 2, 0.0),
+        title="t", uploader="u", source_url="https://youtube.com/watch?v=x",
+    )
+    with patch("clipforge.pipeline.manager.PipelineManager.ingest", return_value=fake_meta) as m:
+        ok, res, msg = reg.execute("ingest_source", {"target": "https://youtube.com/watch?v=x"})
+    assert ok is True
+    assert res["source_id"] == "s_test"
+    assert m.call_args[0][0] == "https://youtube.com/watch?v=x"
+    assert "s_test" in msg

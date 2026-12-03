@@ -54,6 +54,7 @@ class REPL:
         self.llm_manager = llm_manager
         self.on_chat = on_chat
         self.on_slash = on_slash
+        self._cmd_handler_ref = None
         self._running = False
         self._think_mode = cfg.llm.thinking_default
 
@@ -65,6 +66,12 @@ class REPL:
             completer=WordCompleter(SLASH_COMMANDS, sentence=True),
             complete_while_typing=False,
         )
+
+    def set_command_handler(self, handler: Any) -> None:
+        self._cmd_handler_ref = handler
+
+    def _cmd_handler(self) -> Any:
+        return self._cmd_handler_ref
 
     def _status_bar(self) -> str:
         llm_state = "mock" if getattr(self.llm_manager, '_mock', False) else (
@@ -142,6 +149,32 @@ class REPL:
                     except Exception as e:
                         console.print(f"[red]Error:[/red] {e}")
             else:
+                # Route obvious ingest intents directly (URL-only or "ingest ..." / URL)
+                try:
+                    from clipforge.pipeline.ingest import looks_like_url, normalize_ingest_target
+
+                    cmd_handler = self._cmd_handler()
+                    route_ingest = False
+                    ingest_args: List[str] = []
+                    parts = line.split()
+                    if len(parts) == 1 and looks_like_url(parts[0]):
+                        kind, _ = normalize_ingest_target(parts[0])
+                        route_ingest = kind in ("url", "file")
+                        ingest_args = [parts[0]]
+                    elif parts and parts[0].lower() == "ingest":
+                        tail = line[len(parts[0]):].strip()
+                        if tail:
+                            ingest_args = tail.split()
+                            kind0, _ = normalize_ingest_target(ingest_args[0])
+                            route_ingest = kind0 in ("url", "file") or len(ingest_args) > 1
+
+                    if route_ingest and cmd_handler and hasattr(cmd_handler, "ingest_targets"):
+                        console.print("[dim]Routing to /ingest (slash form: /ingest <path|url>)[/dim]")
+                        cmd_handler.ingest_targets(ingest_args)
+                        continue
+                except Exception as e:
+                    log.debug("Ingest routing check failed: %s", e)
+
                 # Free text → chat
                 try:
                     reply = self.on_chat(line)

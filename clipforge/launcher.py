@@ -201,6 +201,7 @@ def run(argv: List[str]) -> int:
         on_chat=on_chat,
         on_slash=on_slash,
     )
+    repl.set_command_handler(cmd_handler)
 
     try:
         repl.run()

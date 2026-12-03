@@ -90,6 +90,11 @@ class UndoRedoArgs(BaseModel):
     clip_id: str
 
 
+class IngestSourceArgs(BaseModel):
+    target: str = Field(..., description="Local file path or URL to ingest")
+    copy_source: bool = False
+
+
 class ToolRegistry:
     def __init__(self, proj_dir: Path, cfg: Optional[Any] = None, profile_name: str = "laptop_cpu") -> None:
         self.proj_dir = proj_dir
@@ -187,6 +192,14 @@ class ToolRegistry:
                     "name": "queue_render",
                     "description": "Render a clip (requires confirmed=true after user confirmation)",
                     "parameters": QueueRenderArgs.model_json_schema(),
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "ingest_source",
+                    "description": "Ingest a local video file or URL (YouTube/Twitch/etc.) into the current project. Use when the user asks to download/import a video.",
+                    "parameters": IngestSourceArgs.model_json_schema(),
                 },
             },
         ]
@@ -346,6 +359,33 @@ class ToolRegistry:
                 res = {"rendered_path": str(out)}
                 log_tool_call(tool_name, arguments, res, ok=True)
                 return True, res, f"Rendered clip {args.clip_id} to {out}"
+
+            elif tool_name == "ingest_source":
+                args = IngestSourceArgs.model_validate(arguments)
+                if not self.cfg:
+                    return False, None, "Config not available for ingest_source."
+                from clipforge.pipeline.manager import PipelineManager
+
+                pm = PipelineManager(self.cfg, self.proj_dir.name, profile_name=self.profile_name)
+                meta = pm.ingest(args.target, copy_source=args.copy_source)
+                res = {
+                    "source_id": meta.source_id,
+                    "file_path": meta.file_path,
+                    "duration_s": meta.duration_s,
+                    "title": meta.title,
+                    "uploader": meta.uploader,
+                    "source_url": meta.source_url,
+                    "width": meta.video.width if meta.video else None,
+                    "height": meta.video.height if meta.video else None,
+                }
+                log_tool_call(tool_name, arguments, res, ok=True)
+                msg = (
+                    f"Ingested {args.target} as {meta.source_id}"
+                    f" ({meta.duration_s:.1f}s"
+                    + (f", {meta.video.width}x{meta.video.height}" if meta.video else "")
+                    + ")"
+                )
+                return True, res, msg
 
             else:
                 err = f"Unknown tool: {tool_name}"

@@ -46,6 +46,8 @@ class CommandHandler:
             "/undo": self._cmd_undo,
             "/redo": self._cmd_redo,
             "/rate": self._cmd_rate,
+            "/label": self._cmd_label,
+            "/calibrate": self._cmd_calibrate,
             "/cancel": self._cmd_cancel,
             "/reset": self._cmd_reset,
         }
@@ -160,8 +162,19 @@ class CommandHandler:
             pass
 
         console.print(f"[cyan]Scanning source (transcribing, computing signals, ranking candidates){est_line}...[/cyan]")
+        llm_client = None
+        llm_manager = self.state.get("llm_manager")
         try:
-            candidates = pm.scan(source_id=source_id)
+            if llm_manager and llm_manager.is_running():
+                from clipforge.llm.client import LLMClient
+                llm_client = LLMClient(llm_manager.base_url, timeout_s=self.cfg.llm.request_timeout_s)
+                console.print("[dim]Qwen judge enabled (thinking off).[/dim]")
+            else:
+                console.print("[yellow]LLM not running; ranking by signals only.[/yellow]")
+        except Exception as e:
+            log.warning("Could not create LLM client for judging: %s", e)
+        try:
+            candidates = pm.scan(source_id=source_id, llm_client=llm_client)
             console.print(f"[green]Scan complete![/green] Found [bold]{len(candidates)}[/bold] candidate clips.")
             if pm.last_timings:
                 summary = ", ".join(f"{k}: {v:.1f}s" for k, v in pm.last_timings.items())
@@ -193,18 +206,30 @@ class CommandHandler:
         t.add_column("Dur", justify="right")
         t.add_column("Type", style="yellow")
         t.add_column("Score", justify="right")
+        t.add_column("Emotion")
+        t.add_column("Humor")
         t.add_column("Transcript Excerpt")
 
         for c in shown:
             m_s = f"{int(c.start//60):02d}:{c.start%60:04.1f}"
             m_e = f"{int(c.end//60):02d}:{c.end%60:04.1f}"
-            excerpt = (c.transcript_excerpt[:50] + "...") if len(c.transcript_excerpt) > 50 else c.transcript_excerpt
+            excerpt = (c.transcript_excerpt[:44] + "...") if len(c.transcript_excerpt) > 44 else c.transcript_excerpt
+            emotion = ""
+            if getattr(c, "primary_emotion", None):
+                emotion = str(c.primary_emotion)
+                if getattr(c, "emotion_label", None):
+                    emotion += f"/{c.emotion_label}"
+                if getattr(c, "intensity", None):
+                    emotion += f" {c.intensity}/10"
+            score_val = c.overall if getattr(c, "overall", None) is not None else c.peak_score
             t.add_row(
                 c.id,
                 f"{m_s} - {m_e}",
                 f"{c.duration:.1f}s",
                 c.suggested_type,
-                f"{c.peak_score:.2f}",
+                f"{score_val:.2f}",
+                emotion or "-",
+                getattr(c, "humor_type", None) or "-",
                 excerpt or "[no transcript]",
             )
         console.print(t)
@@ -504,6 +529,104 @@ class CommandHandler:
         else:
             console.print("[yellow]Nothing to redo.[/yellow]")
 
+    def _cmd_label(self, args: List[str]) -> None:
+        """Store a human correction for a clip's emotion or humor label."""
+        if len(args) < 2:
+            console.print("[red]Usage:[/red] /label <clip_id> <emotion|family/label|humor:type>")
+            return
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        import json as _json
+        from clipforge.pipeline.judge import load_taxonomy
+        from clipforge.pipeline.manager import PipelineManager
+        from clipforge.pipeline.taste import record_label
+
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
+        cand_file = None
+        sources = [s.get("source_id") for s in _json.loads((pm.proj_dir / "project.json").read_text(encoding="utf-8")).get("sources", [])]
+        for sid in sources:
+            f = pm.work_dir / sid / "candidates.json"
+            if f.exists():
+                cand_file = f
+                break
+        if cand_file is None:
+            console.print("[yellow]No candidates.json found. Run /scan first.[/yellow]")
+            return
+        cands = _json.loads(cand_file.read_text(encoding="utf-8"))
+        cand = next((c for c in cands if c.get("id") == args[0]), None)
+        if cand is None:
+            console.print(f"[red]Unknown clip id:[/red] {args[0]}")
+            return
+
+        raw = args[1].strip()
+        taxonomy = load_taxonomy()
+        humor_names = set((taxonomy.get("humor_concepts") or {}).keys())
+        family_labels = {
+            fam: set((info.get("labels") or {}).keys())
+            for fam, info in (taxonomy.get("emotion_families") or {}).items()
+        }
+        emotion = None
+        humor = None
+        if raw.lower().startswith("humor:"):
+            humor = raw.split(":", 1)[1].strip()
+        elif "/" in raw:
+            fam, label = raw.split("/", 1)
+            if fam in family_labels and label in family_labels[fam]:
+                emotion = f"{fam}/{label}"
+            else:
+                console.print(f"[red]Unknown emotion pair:[/red] {raw}")
+                return
+        elif raw in humor_names:
+            humor = raw
+        else:
+            match = next((f"{fam}/{lab}" for fam, labels in family_labels.items() if raw in labels for lab in [raw]), None)
+            if match:
+                emotion = match
+            else:
+                console.print(f"[red]Unknown label:[/red] {raw}. See config/prompts/taxonomy.yaml")
+                return
+
+        if emotion:
+            cand["primary_emotion"], _, cand["emotion_label"] = emotion.partition("/")
+        if humor:
+            cand["humor_type"] = humor
+        cand_file.write_text(_json.dumps(cands, indent=2), encoding="utf-8")
+        record_label(
+            cfg=self.cfg,
+            project_dir=pm.proj_dir,
+            clip_id=args[0],
+            rating="",
+            transcript=cand.get("transcript_excerpt", ""),
+            primary_emotion=cand.get("primary_emotion"),
+            humor_type=cand.get("humor_type"),
+        )
+        console.print(
+            f"[green]Labelled {args[0]}:[/green] "
+            f"emotion={cand.get('primary_emotion') or '-'}/{cand.get('emotion_label') or '-'} "
+            f"humor={cand.get('humor_type') or '-'}"
+        )
+
+    def _cmd_calibrate(self, args: List[str]) -> None:
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        from clipforge.pipeline.manager import PipelineManager
+        from clipforge.pipeline.taste import calibrate
+
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
+        result = calibrate(pm.proj_dir, self.cfg)
+        if not result.get("ok"):
+            console.print(f"[yellow]Calibration skipped:[/yellow] {result.get('reason')}")
+            return
+        console.print(
+            f"[green]Calibration saved[/green] with {result['n']} ratings. "
+            f"Correlation before: {result['corr_before']:.3f}, after: {result['corr_after']:.3f}"
+        )
+        console.print(f"[dim]Saved to config/calibration.json[/dim]")
+
     def _cmd_rate(self, args: List[str]) -> None:
         if len(args) < 2:
             console.print("[red]Usage:[/red] /rate <clip_id> <1-10|up|down> [optional note]")
@@ -536,6 +659,10 @@ class CommandHandler:
             note=note,
             score=score_val,
             scores_summary=scores_summary,
+            transcript=(cand.transcript_excerpt if cand else ""),
+            primary_emotion=(getattr(cand, "primary_emotion", None) if cand else None),
+            humor_type=(getattr(cand, "humor_type", None) if cand else None),
+            cfg=self.cfg,
         )
         console.print(f"[green]Recorded rating ({args[1]}) for clip {args[0]} in clip-labels.csv[/green]")
 

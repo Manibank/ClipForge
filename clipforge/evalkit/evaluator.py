@@ -117,10 +117,12 @@ def append_clip_rating(
     clip_type: str = "funny",
     score: float = 0.0,
     scores_summary: Optional[Dict[str, Any]] = None,
+    transcript: str = "",
+    primary_emotion: Optional[str] = None,
+    humor_type: Optional[str] = None,
+    cfg: Optional[Any] = None,
 ) -> None:
-    """Appends feedback to projects/<p>/ratings.jsonl and projects/<p>/clip-labels.csv."""
-    import csv
-
+    """Appends feedback to ratings.jsonl, clip-labels.csv, and the taste cache."""
     ts = datetime.now(timezone.utc).isoformat()
     ratings_file = project_dir / "ratings.jsonl"
     record = {
@@ -134,11 +136,34 @@ def append_clip_rating(
     with open(ratings_file, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    csv_file = project_dir / "clip-labels.csv"
-    write_header = not csv_file.exists() or csv_file.stat().st_size == 0
-    scores_str = json.dumps(scores_summary if scores_summary is not None else {"score": score}, ensure_ascii=False)
-    with open(csv_file, "a", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f)
-        if write_header:
-            writer.writerow(["clip_id", "scores", "rating", "timestamp", "note"])
-        writer.writerow([clip_id, scores_str, rating, ts, note])
+    from clipforge.config import load_config
+    from clipforge.pipeline.taste import record_label
+
+    if cfg is None:
+        try:
+            cfg, _ = load_config("laptop_cpu")
+        except Exception:
+            cfg = None
+    if cfg is not None:
+        record_label(
+            cfg=cfg,
+            project_dir=project_dir,
+            clip_id=clip_id,
+            rating=rating,
+            note=note,
+            score=score,
+            scores_summary=scores_summary,
+            transcript=transcript,
+            primary_emotion=primary_emotion,
+            humor_type=humor_type,
+        )
+    else:
+        # Fallback: still persist the CSV when config is unavailable.
+        import csv
+        csv_file = project_dir / "clip-labels.csv"
+        write_header = not csv_file.exists() or csv_file.stat().st_size == 0
+        with open(csv_file, "a", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
+            if write_header:
+                writer.writerow(["clip_id", "scores", "rating", "timestamp", "note"])
+            writer.writerow([clip_id, json.dumps(scores_summary or {"score": score}), rating, ts, note])

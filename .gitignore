@@ -30,6 +30,7 @@ models/whisper/
 *.local.yaml
 
 # Runtime caches, outputs, projects, and logs
+config/calibration.json
 cache/
 cache/tmp/
 projects/

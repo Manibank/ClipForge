@@ -1,0 +1,134 @@
+# Emotion and humor taxonomy used by the clip judge.
+# Edit freely: the judge prompt is built from this file at runtime.
+emotion_families:
+  joy:
+    definition: "Positive, high-energy or warm happiness."
+    examples: ["LET'S GOOO!", "that was actually beautiful"]
+    labels:
+      joyful: "Openly happy and expressive."
+      content: "Quietly satisfied."
+      pleased: "Mildly happy with a good outcome."
+      elated: "Extremely happy, almost floating."
+      grateful: "Thankful for help or luck."
+      hopeful: "Optimistic about what comes next."
+      excited: "Charged up and eager."
+      proud: "Satisfied with own skill or effort."
+      peaceful: "Calm and untroubled."
+      optimistic: "Expecting a good result."
+  sadness:
+    definition: "Loss, disappointment, or low mood."
+    examples: ["that's actually so sad", "I really miss those days"]
+    labels:
+      sad: "General low mood."
+      lonely: "Feeling alone."
+      gloomy: "Dark, hopeless mood."
+      heartbroken: "Deep emotional loss."
+      disappointed: "Expected better."
+      melancholic: "Wistful, reflective sadness."
+      discouraged: "Losing motivation."
+      grief_stricken: "Overwhelmed by loss."
+      weary: "Tired and worn down."
+      regretful: "Wishing something had gone differently."
+  anger:
+    definition: "Frustration, hostility, or outrage."
+    examples: ["are you kidding me?!", "I'm so done with this game"]
+    labels:
+      angry: "Direct anger."
+      frustrated: "Blocked from a goal."
+      annoyed: "Mild irritation."
+      irritated: "Repeated small annoyances."
+      furious: "Intense anger."
+      resentful: "Bitter about unfair treatment."
+      bitter: "Sour and cynical."
+      hostile: "Aggressive toward someone."
+      exasperated: "Out of patience."
+      enraged: "Explosive anger."
+  fear:
+    definition: "Threat, anxiety, or feeling overwhelmed."
+    examples: ["oh no oh no oh no", "my heart is racing"]
+    labels:
+      afraid: "Feeling danger."
+      anxious: "Anticipating something bad."
+      nervous: "Uncertain and jittery."
+      worried: "Concerned about an outcome."
+      scared: "Frightened in the moment."
+      terrified: "Extreme fear."
+      panicked: "Losing control to fear."
+      insecure: "Doubt about self-worth."
+      overwhelmed: "Too much at once."
+      uneasy: "Vague discomfort."
+  surprise:
+    definition: "Unexpected events and sudden reveals."
+    examples: ["wait WHAT?", "no way that just happened"]
+    labels:
+      surprised: "Caught off guard."
+      shocked: "Strong unexpected event."
+      amazed: "Impressed and surprised."
+      astonished: "Extremely surprised."
+      startled: "Sudden physical surprise."
+      bewildered: "Confused by what happened."
+      stunned: "Speechless from surprise."
+      awestruck: "Overwhelmed by something impressive."
+  disgust:
+    definition: "Revulsion, contempt, or rejection."
+    examples: ["that's disgusting", "I can't even look at that"]
+    labels:
+      disgusted: "Physical revulsion."
+      repulsed: "Strong rejection."
+      revolted: "Deep disgust."
+      appalled: "Shocked and disgusted."
+      contemptuous: "Looking down on something."
+      offended: "Personally insulted."
+      skeptical: "Doubting and dismissive."
+  social_self_conscious:
+    definition: "Self-awareness, vulnerability, and social emotion."
+    examples: ["why did I say that", "this is so awkward"]
+    labels:
+      embarrassed: "Publicly exposed."
+      ashamed: "Deep guilt about self."
+      guilty: "Did something wrong."
+      shy: "Reluctant to be seen."
+      jealous: "Wants what someone else has."
+      envious: "Resentful of another's advantage."
+      compassionate: "Moved to help."
+      affectionate: "Warm fondness."
+      vulnerable: "Open and unprotected."
+      awkward: "Socially uncomfortable."
+
+humor_concepts:
+  humor:
+    definition: "Something intended to be funny."
+    examples: ["the enemy team just helped me win"]
+  dark_humor:
+    definition: "Comedy from taboo or grim subjects."
+    examples: ["my K/D is a crime scene"]
+  cringe:
+    definition: "Second-hand embarrassment from awkward behavior."
+    examples: ["he really just said that on stream"]
+  sarcasm:
+    definition: "Saying the opposite of what is meant."
+    examples: ["great, another lag spike, love it"]
+  rage_quit:
+    definition: "Quitting in anger after a loss."
+    examples: ["nope, uninstalling, I'm done"]
+  clutch:
+    definition: "Winning against the odds at the last moment."
+    examples: ["1 HP and he wins the round"]
+  fail:
+    definition: "A funny or embarrassing mistake."
+    examples: ["he missed the easiest shot"]
+  wholesome:
+    definition: "Kind, warm, or genuinely nice moment."
+    examples: ["the whole lobby congratulated him"]
+  hot_take:
+    definition: "Bold, controversial opinion."
+    examples: ["this map is objectively the worst"]
+  storytime:
+    definition: "A personal story with a setup and payoff."
+    examples: ["so this happened at LAN last year"]
+  jumpscare:
+    definition: "A sudden fright played for entertainment."
+    examples: ["the jump scare got me good"]
+  wtf_moment:
+    definition: "Bizarre, inexplicable event."
+    examples: ["how did that even hit me"]

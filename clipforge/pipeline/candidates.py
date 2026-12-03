@@ -39,6 +39,13 @@ class CandidateClip:
     reason: str = ""
     quote: str = ""
     signal_families: int = 0
+    # Populated by the Phase B judge / user labels.
+    overall: Optional[float] = None
+    primary_emotion: Optional[str] = None
+    emotion_label: Optional[str] = None
+    intensity: int = 5
+    humor_type: Optional[str] = None
+    punchline_quote: str = ""
 
 
 def _find_peaks(scores: np.ndarray, threshold: float = 0.15) -> List[int]:

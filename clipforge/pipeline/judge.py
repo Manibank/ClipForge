@@ -14,6 +14,7 @@ Phase 2 Judging:
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -23,8 +24,12 @@ import yaml
 from clipforge.config import ClipForgeConfig, ROOT, resolve
 from clipforge.evalkit.logging_helpers import get_logger
 from clipforge.llm.client import LLMClient
-from clipforge.llm.schemas import ClipJudgment, ScoreBreakdown, VisionJudgment
-from clipforge.pipeline.candidates import CandidateClip, snap_to_sentence_boundaries
+from clipforge.llm.schemas import ClipJudgment, ContextCheck, ScoreBreakdown, VisionJudgment
+from clipforge.pipeline.candidates import (
+    CandidateClip,
+    snap_to_sentence_boundaries,
+    verify_quote_in_transcript,
+)
 from clipforge.pipeline.transcribe import TranscriptResult
 
 log = get_logger("pipeline.judge")
@@ -35,6 +40,41 @@ def load_clip_types() -> Dict[str, Any]:
     with open(types_path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
     return data.get("clip_types", {})
+
+
+def load_taxonomy() -> Dict[str, Any]:
+    path = ROOT / "config" / "prompts" / "taxonomy.yaml"
+    if not path.exists():
+        return {}
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def render_taxonomy_prompt(taxonomy: Dict[str, Any]) -> str:
+    """Compact taxonomy text injected into the judge prompt."""
+    lines: List[str] = ["## Emotion / humor taxonomy (choose labels from this list only)"]
+    for family, info in (taxonomy.get("emotion_families") or {}).items():
+        labels = info.get("labels") or {}
+        label_text = ", ".join(f"{k} ({v})" for k, v in labels.items())
+        lines.append(f"- {family}: {info.get('definition', '')} Labels: {label_text}")
+    humor = taxonomy.get("humor_concepts") or {}
+    if humor:
+        lines.append("## Humor / content concepts")
+        for name, info in humor.items():
+            lines.append(f"- {name}: {info.get('definition', '')} e.g. {info.get('examples', [''])[0]}")
+    return "\n".join(lines)
+
+
+def _transcript_text(transcript: TranscriptResult) -> str:
+    return " ".join(seg.text for seg in transcript.segments if seg.text).strip()
+
+
+def _window_text(transcript: TranscriptResult, start: float, end: float) -> str:
+    parts = [
+        seg.text for seg in transcript.segments
+        if seg.text and seg.end > start and seg.start < end
+    ]
+    return " ".join(parts).strip()
 
 
 CATEGORY_DURATION_MAP: Dict[str, Tuple[float, float, float]] = {
@@ -239,6 +279,94 @@ Example 3 (BAD, overall ~2):
 """
 
 
+CONTEXT_GATE_PROMPT = """You are ClipForge's context gate. Decide whether a short vertical clip
+makes sense on its own to a viewer who saw NOTHING before the clip.
+
+Return a ContextCheck JSON object:
+- complete: true only if the clip has enough setup and ends on a finished thought
+- missing_setup: one short sentence describing what is missing (empty if complete)
+- extend_start_s / extend_end_s: seconds to extend to recover missing setup/payoff (0 if complete)
+- confidence: 0.0-1.0
+
+Never accept a clip that starts or ends mid-sentence. Do not add clip ideas; only judge context.
+"""
+
+
+def context_gate_judgment(
+    judgment: ClipJudgment,
+    transcript: TranscriptResult,
+    source_dur: float,
+    llm_client: Optional[LLMClient],
+    cfg: ClipForgeConfig,
+    type_defs: Dict[str, Any],
+) -> Optional[ClipJudgment]:
+    """Ask Qwen whether the clip stands alone; extend at most twice, else drop it."""
+    if llm_client is None or judgment.fallback:
+        return judgment
+    if not transcript.segments and not transcript.words:
+        return judgment
+
+    window = max(5.0, float(getattr(cfg.judge, "context_window_s", 20.0)))
+    max_loops = max(0, int(getattr(cfg.judge, "context_max_loops", 2)))
+    start, end = float(judgment.start), float(judgment.end)
+    if judgment.clip_category:
+        _, min_s, max_s = plan_clip_duration(judgment.clip_category)
+    else:
+        t_info = type_defs.get(judgment.type, {})
+        min_s = float(t_info.get("min_s", 15.0))
+        max_s = float(t_info.get("max_s", 60.0))
+
+    for attempt in range(max_loops + 1):
+        clip_text = _window_text(transcript, start, end)
+        before = _window_text(transcript, max(0.0, start - window), start)
+        after = _window_text(transcript, end, min(source_dur, end + window))
+        user_msg = (
+            f"Clip window: {start:.1f}s - {end:.1f}s ({end - start:.1f}s)\n"
+            f"Transcript before (last {window:.0f}s):\n{before or '(none)'}\n\n"
+            f"Clip transcript:\n{clip_text or '(no speech)'}\n\n"
+            f"Transcript after (next {window:.0f}s):\n{after or '(none)'}\n"
+        )
+        parsed, _ = llm_client.chat_structured(
+            messages=[
+                {"role": "system", "content": CONTEXT_GATE_PROMPT},
+                {"role": "user", "content": user_msg},
+            ],
+            schema=ContextCheck,
+            temperature=0.1,
+            max_retries=1,
+            prompt_version="context_gate_v1",
+            mode="text",
+        )
+        if parsed is None:
+            # LLM failure must not silently delete good clips.
+            log.warning("Context gate failed for %s; keeping clip", judgment.candidate_id)
+            break
+
+        log.info(
+            "Context gate %s attempt %d: complete=%s missing=%r extend=(%.1f, %.1f) conf=%.2f",
+            judgment.candidate_id, attempt + 1, parsed.complete, parsed.missing_setup,
+            parsed.extend_start_s, parsed.extend_end_s, parsed.confidence,
+        )
+        if parsed.complete:
+            judgment.start = round(max(0.0, start), 2)
+            judgment.end = round(min(source_dur, end), 2)
+            return judgment
+
+        new_start = max(0.0, start - max(0.0, float(parsed.extend_start_s)))
+        new_end = min(source_dur, end + max(0.0, float(parsed.extend_end_s)))
+        new_start, new_end, _ = snap_to_sentence_boundaries(
+            new_start, new_end, transcript, source_dur, min_dur=min_s, max_dur=max_s
+        )
+        new_start = max(0.0, min(new_start, new_end - min_s))
+        new_end = min(source_dur, max(new_end, new_start + min_s), new_start + max_s)
+        if abs(new_start - start) < 0.05 and abs(new_end - end) < 0.05:
+            break
+        start, end = new_start, new_end
+
+    log.info("Dropping %s: context gate could not make it standalone", judgment.candidate_id)
+    return None
+
+
 class ClipJudge:
     def __init__(self, cfg: ClipForgeConfig, llm_client: Optional[LLMClient] = None) -> None:
         self.cfg = cfg
@@ -258,9 +386,23 @@ class ClipJudge:
         else:
             prompt_file = ROOT / "config" / "prompts" / "judge_v1.md"
             sys_prompt = prompt_file.read_text(encoding="utf-8") if prompt_file.exists() else "You are ClipForge judge."
+            taxonomy = load_taxonomy()
+            if taxonomy:
+                sys_prompt += "\n" + render_taxonomy_prompt(taxonomy)
+            try:
+                from clipforge.pipeline.taste import format_similar_examples
+                similar = format_similar_examples(self.cfg, candidate.transcript_excerpt, limit=3)
+                if similar:
+                    sys_prompt += "\n" + similar
+            except Exception as e:  # taste data must never break judging
+                log.debug("Taste examples unavailable: %s", e)
             sys_prompt += (
                 "\n" + FEW_SHOT_EXAMPLES +
                 "\nClassify clip_category as one of: quick_reaction, action_clutch, funny_setup, story_explain. "
+                "Choose primary_emotion from the taxonomy family names and emotion_label from that family's labels. "
+                "Choose humor_type from the humor concepts when one fits, otherwise null. "
+                "Set intensity 1-10. Set punchline_quote to a short VERBATIM quote copied from the transcript "
+                "(the payoff line); never paraphrase. "
                 "Your reason MUST reference specific words from the transcript."
             )
 
@@ -291,6 +433,14 @@ class ClipJudge:
                 log.warning("LLM structured output invalid after retry for %s; falling back to neutral 5s", candidate.id)
                 raw_judgment = neutral_fallback_judgment(candidate, self.type_defs)
             else:
+                full_text = _transcript_text(transcript)
+                quote = (parsed.punchline_quote or "").strip()
+                if quote and full_text and not verify_quote_in_transcript(quote, full_text):
+                    log.warning(
+                        "Discarding candidate %s: punchline quote is not in the transcript: %r",
+                        candidate.id, quote,
+                    )
+                    return None
                 raw_judgment = parsed
 
         validated = validate_and_snap_judgment(
@@ -314,27 +464,54 @@ class ClipJudge:
 
         from clipforge.pipeline.timings import HeartbeatMonitor, make_rich_progress
 
+        # Performance guard: only the top signal candidates reach the 4B model.
+        max_judge = max(1, int(getattr(self.cfg.judge, "max_judge", 16)))
+        work_candidates = sorted(candidates, key=lambda c: c.peak_score, reverse=True)[:max_judge]
+
         judged: List[ClipJudgment] = []
-        total = len(candidates)
+        total = len(work_candidates)
         with make_rich_progress() as prog, HeartbeatMonitor("LLM judging", "Qwen") as hb:
             task = prog.add_task(f"Judging candidates (0/{total})", total=max(1, total))
-            for idx, c in enumerate(candidates, start=1):
+            for idx, c in enumerate(work_candidates, start=1):
                 hb.touch(f"Qwen judging {c.id} ({idx}/{total})")
                 j = self.judge_candidate(c, transcript, source_dur)
-                judged.append(j)
+                if j is not None:
+                    judged.append(j)
                 prog.update(task, advance=1, description=f"Judging candidates ({idx}/{total})")
+                hb.touch()
+
+        # Context gate only the best few, never the long tail.
+        gate_top_k = max(0, int(getattr(self.cfg.judge, "context_gate_top_k", 8)))
+        ranked = sorted(judged, key=lambda x: x.overall, reverse=True)
+        gated: List[ClipJudgment] = []
+        with make_rich_progress() as prog, HeartbeatMonitor("Context gate", "Qwen") as hb:
+            gt = prog.add_task("Context gate", total=max(1, min(gate_top_k, len(ranked))))
+            for idx, j in enumerate(ranked):
+                if idx < gate_top_k:
+                    hb.touch(f"Context gate {j.candidate_id} ({idx + 1}/{gate_top_k})")
+                    g = context_gate_judgment(
+                        j, transcript, source_dur, self.llm_client, self.cfg, self.type_defs
+                    )
+                    if g is not None:
+                        gated.append(g)
+                    prog.update(gt, advance=1)
+                else:
+                    gated.append(j)
                 hb.touch()
 
         # Run frame vision only on the top ~8 (cfg.judge.frame_top_k) candidates, never all
         top_k = max(1, min(8, int(getattr(self.cfg.judge, "frame_top_k", 8))))
-        top_ids = {j.candidate_id for j in sorted(judged, key=lambda x: x.overall, reverse=True)[:top_k]}
-        for j in judged:
+        top_ids = {j.candidate_id for j in sorted(gated, key=lambda x: x.overall, reverse=True)[:top_k]}
+        for j in gated:
             j.needs_frames = j.candidate_id in top_ids
 
-        filtered = filter_overlapping_judgments(judged, max_overlap_pct=self.cfg.judge.overlap_reject_pct)
+        filtered = filter_overlapping_judgments(gated, max_overlap_pct=self.cfg.judge.overlap_reject_pct)
 
         with open(judgments_json, "w", encoding="utf-8") as f:
             json.dump([j.model_dump() for j in filtered], f, indent=2)
 
-        log.info("Judging complete: %d clips accepted out of %d candidates", len(filtered), len(candidates))
+        log.info(
+            "Judging complete: %d clips accepted from %d judged (%d candidates, %d gated)",
+            len(filtered), len(judged), len(candidates), len(ranked[:gate_top_k]),
+        )
         return filtered

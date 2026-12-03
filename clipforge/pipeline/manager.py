@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from clipforge.config import ClipForgeConfig, resolve
 from clipforge.evalkit.logging_helpers import get_logger
@@ -79,6 +80,7 @@ class PipelineManager:
         self,
         source_id: Optional[str] = None,
         progress_cb: Optional[Callable[[float], None]] = None,
+        llm_client: Optional[Any] = None,
     ) -> List[CandidateClip]:
         """
         Execute scan: transcribe -> signals -> candidates.
@@ -154,6 +156,41 @@ class PipelineManager:
         t_cand = time.monotonic() - t0
         self.last_timings["candidates"] = t_cand
         record_timing(self.cfg, self.profile_name, "candidates", t_cand, dur_s)
+
+        if llm_client is not None and candidates:
+            # Judge (emotion/humor + rubric) then context-gate the best few.
+            from clipforge.pipeline.judge import ClipJudge
+
+            log.info("Judging %d candidates with Qwen", len(candidates))
+            t0 = time.monotonic()
+            judge = ClipJudge(self.cfg, llm_client)
+            judgments = judge.judge_all(candidates, transcript, dur_s, s_work)
+            t_judge = time.monotonic() - t0
+            self.last_timings["judge"] = t_judge
+            record_timing(self.cfg, self.profile_name, "judge", t_judge, dur_s)
+
+            by_id = {j.candidate_id: j for j in judgments}
+            enriched: List[CandidateClip] = []
+            for cand in candidates:
+                j = by_id.get(cand.id)
+                if j is None:
+                    continue
+                cand.start = j.start
+                cand.end = j.end
+                cand.duration = round(j.end - j.start, 2)
+                cand.overall = j.overall
+                cand.primary_emotion = j.primary_emotion
+                cand.emotion_label = j.emotion_label
+                cand.intensity = j.intensity
+                cand.humor_type = j.humor_type
+                cand.punchline_quote = j.punchline_quote or ""
+                cand.reason = j.reason or cand.reason
+                cand.suggested_type = j.type or cand.suggested_type
+                enriched.append(cand)
+            enriched.sort(key=lambda c: (c.overall if c.overall is not None else -1), reverse=True)
+            with open(s_work / "candidates.json", "w", encoding="utf-8") as f:
+                json.dump([asdict(c) for c in enriched], f, indent=2)
+            return enriched
 
         return candidates
 

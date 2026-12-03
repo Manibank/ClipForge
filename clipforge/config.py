@@ -183,6 +183,10 @@ class JudgeConfig(BaseModel):
     frame_top_k: int = 8
     overlap_reject_pct: float = 0.30
     transcript_max_chars: int = 2000
+    max_judge: int = 16            # only the top signal candidates reach the LLM
+    context_gate_top_k: int = 8    # context-gate the top N judged clips
+    context_window_s: float = 20.0 # transcript context before/after a clip
+    context_max_loops: int = 2     # extension attempts before dropping a clip
 
 
 class ReframeConfig(BaseModel):

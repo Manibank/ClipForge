@@ -314,7 +314,8 @@ def test_rate_csv_and_candidates_all(tmp_path: Path):
     csv_path = tmp_path / "clip-labels.csv"
     assert csv_path.exists()
     rows = list(csv.reader(csv_path.open("r", encoding="utf-8")))
-    assert rows[0] == ["clip_id", "scores", "rating", "timestamp", "note"]
+    assert rows[0][:5] == ["clip_id", "scores", "rating", "timestamp", "note"]
+    assert "primary_emotion" in rows[0] and "humor_type" in rows[0]
     assert rows[1][0] == "c001"
     assert rows[1][2] == "9"
 

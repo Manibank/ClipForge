@@ -105,6 +105,13 @@ class WhisperConfig(BaseModel):
     workers: int = 4
     threads: int = 0        # 0 = max(1, cpu_count // workers)
     beam_size: int = 1
+    force_workers: Optional[int] = None  # if set, overrides RAM guard; target 4 workers x 3 threads
+
+
+class HookConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+    enabled: bool = True   # global toggle; /hook off sets this to false
+    seconds: float = 2.5   # how many seconds to burn the hook at the top
 
 
 class AMFConfig(BaseModel):
@@ -223,7 +230,7 @@ class CaptionsConfig(BaseModel):
 
 class LayoutConfig(BaseModel):
     model_config = {"extra": "forbid"}
-    default: str = "auto"               # auto | split | pip | blurfill | center_crop | stacked
+    default: str = "crop_fill"               # auto | split | pip | blurfill | center_crop | stacked | crop_fill
     facecam_corner: str = "top_right"   # fallback corner when detection is ambiguous
     pip_scale: float = 0.28             # facecam width as fraction of output width
     split_face_ratio: float = 0.35      # facecam share of vertical canvas in split layout
@@ -261,6 +268,7 @@ class ClipForgeConfig(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     whisper: WhisperConfig = Field(default_factory=WhisperConfig)
     ffmpeg: FFmpegConfig = Field(default_factory=FFmpegConfig)
+    ingest: IngestConfig = Field(default_factory=IngestConfig)
     ingest: IngestConfig = Field(default_factory=IngestConfig)
     signals: SignalsConfig = Field(default_factory=SignalsConfig)
     candidates: CandidatesConfig = Field(default_factory=CandidatesConfig)

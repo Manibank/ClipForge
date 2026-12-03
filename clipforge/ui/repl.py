@@ -25,11 +25,12 @@ console = Console()
 SLASH_COMMANDS = [
     "/new", "/open", "/projects",
     "/ingest", "/scan", "/candidates", "/preview", "/clip",
-    "/render", "/facecam", "/captions", "/attach", "/assets", "/notes",
+    "/render", "/facecam", "/captions", "/layout", "/attach", "/assets", "/notes",
     "/undo", "/redo", "/rate", "/label", "/calibrate", "/edit", "/autoedit",
     "/think", "/reset",
     "/queue", "/cancel", "/status", "/cleanup", "/doctor",
     "/config", "/help", "/quit",
+    "/hook",
 ]
 
 _STYLE = Style.from_dict({
@@ -201,6 +202,8 @@ class REPL:
             ("/render <id|all|top N>", "Render full 1080x1920 clip(s)"),
             ("/facecam [x y w h|auto|off]", "Show/set/detect/disable the streamer facecam"),
             ("/captions <style|off|best|fast>", "Caption style / quality / disable captions"),
+            ("/layout <mode>", "Set default layout mode: crop_fill|split|pip|blurfill|center_crop|stacked"),
+            ("/inspect_clip <id>", "Return real facts about a clip: resolution, duration, codecs, layout, captions, facecam, scores, status"),
             ("/edit <id> [text]", "Qwen-directed edit (layout, zoom, cuts, captions)"),
             ("/autoedit <id>", "Automatic preset edit for a clip"),
             ("/attach <path> [alias]", "Attach an image or document"),
@@ -211,7 +214,7 @@ class REPL:
             ("/rate <id> <1-10|up|down> [note]", "Rate a clip (saved to clip-labels.csv)"),
             ("/label <id> <emotion|humor:type>", "Correct a clip's emotion/humor label"),
             ("/calibrate", "Fit rating weights from >=20 labels"),
-            ("/think on|off", "Toggle LLM thinking mode"),
+            ("/hook <id> auto|off|\"<text>\"", "Set auto-extracted or custom hook title (max 8 words, burned at top for 2.5s)"),
             ("/reset", "Clear per-project chat history"),
             ("/queue", "Show job queue"),
             ("/cancel <job>", "Cancel a queued job"),

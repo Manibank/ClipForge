@@ -88,6 +88,118 @@ def _corner_overlay_xy(corner: str) -> Tuple[str, str]:
     return "W-w-40", "40"
 
 
+def _sample_motion_centroids(
+    source_path: Path,
+    cfg: ClipForgeConfig,
+    work_dir: Path,
+    num_samples: int = 40,
+    sample_s: float = 0.5,
+    downscale_w: int = 320,
+) -> Tuple[List[float], float]:
+    """Sample motion every `sample_s` seconds on a downscaled copy.
+
+    Returns (centroids, total_duration) where centroids are float x-positions
+    in the output width (0..out_w) relative to the center, one per sample interval.
+    If motion is flat, centroids are all 0.0 (center).
+    """
+    import cv2
+
+    cap = cv2.VideoCapture(str(source_path))
+    if not cap.isOpened():
+        log.warning("Could not open video for motion sampling: %s", source_path)
+        return [0.0] * num_samples, 0.0
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    total_duration = total_frames / fps if fps > 0 else 0.0
+    if total_duration <= 0:
+        cap.release()
+        return [0.0] * num_samples, 0.0
+
+    # Read first frame, downscale, convert to gray
+    ret, prev_frame = cap.read()
+    if not ret:
+        cap.release()
+        return [0.0] * num_samples, 0.0
+    prev_gray = cv2.cvtColor(
+        cv2.resize(prev_frame, (downscale_w, int(prev_frame.shape[1] * downscale_w / prev_frame.shape[0]))),
+        cv2.COLOR_BGR2GRAY,
+    )
+    prev_gray = cv2.GaussianBlur(prev_gray, (5, 5), 0)
+
+    n_samples = max(1, int(total_duration / sample_s) + 1)
+    sample_interval_frames = max(1, int(sample_s * fps))
+    centroids: List[float] = []
+
+    # EMA state
+    ema_x = 0.0
+    alpha = 0.3  # smoothing factor
+    dead_zone = 8.0  # pixels; ignore small movements
+    max_speed = 20.0  # px per sample interval
+
+    last_x = downscale_w // 2  # start in the center
+
+    for i in range(n_samples):
+        t = i * sample_s
+        frame_idx = int(t * fps)
+        frame_idx = min(frame_idx, total_frames - 1)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+        ret, frame = cap.read()
+        if not ret:
+            # use last known centroid
+            centroids.append(last_x)
+            continue
+
+        # Resize and blur
+        gray = cv2.cvtColor(
+            cv2.resize(frame, (downscale_w, int(frame.shape[1] * downscale_w / frame.shape[0]))),
+            cv2.COLOR_BGR2GRAY,
+        )
+        gray = cv2.GaussianBlur(gray, (5, 5), 0)
+
+        # Frame difference
+        diff = cv2.absdiff(prev_gray, gray)
+        _, diff_thresh = cv2.threshold(diff, 25, 255, cv2.THRESH_BINARY)
+        dilate_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        diff_thresh = cv2.dilate(diff_thresh, dilate_kernel, iterations=1)
+
+        # Find centroid of motion
+        moments = cv2.moments(diff_thresh)
+        if moments["m00"] > 0:
+            cx = moments["m10"] / moments["m00"]
+        else:
+            cx = downscale_w / 2.0
+
+        # Weight by motion magnitude (pixel count)
+        motion_magnitude = min(moments["m00"] / (downscale_w * downscale_w), 1.0)
+
+        # EMA towards current centroid, weighted by motion
+        if motion_magnitude > 0.01:
+            target_x = cx
+        else:
+            target_x = downscale_w / 2.0
+
+        # Apply max speed limit
+        diff_x = target_x - last_x
+        if abs(diff_x) > max_speed:
+            diff_x = max_speed * (1 if diff_x > 0 else -1)
+        smoothed_x = last_x + diff_x
+
+        # EMA blend
+        ema_x = alpha * smoothed_x + (1 - alpha) * ema_x
+        last_x = ema_x
+
+        # Dead zone: if movement is within dead zone and motion is weak, go to center
+        if abs(ema_x - last_x) < dead_zone / 2.0 and motion_magnitude < 0.02:
+            ema_x = downscale_w / 2.0
+
+        centroids.append(ema_x)
+        prev_gray = gray
+
+    cap.release()
+    return centroids, total_duration
+
+
 def build_filter_graph(
     spec: EditSpec,
     ass_path: Optional[Path],
@@ -126,6 +238,74 @@ def build_filter_graph(
         v_filter = f"{source_label}scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:{crop_x_expr}:(in_h-{out_h})/2[base]"
         filters.append(v_filter)
         cur_v = "[base]"
+
+    elif mode == "crop_fill":
+        # Crop-to-fill with motion following:
+        # Sample motion every 0.5 s on a downscaled copy, compute horizontal centroid,
+        # smooth with EMA, add dead zone and max pan speed, generate at most 40 keyframes.
+        # Render ALL zoom keyframes in sequence. If motion is flat, fall back to center.
+        import json as _json
+        work_dir_path = Path(spec.source_path).parent if hasattr(spec, "source_path") else Path(".")
+        centroids_cache = work_dir_path / "crop_fill_centroids.json"
+        if centroids_cache.exists():
+            cached = _json.loads(centroids_cache.read_text(encoding="utf-8"))
+            centroids = cached.get("centroids", [0.0] * 40)
+            while len(centroids) < 40:
+                centroids.append(0.0)
+            centroids = centroids[:40]
+        else:
+            from clipforge.pipeline.render import _sample_motion_centroids
+            centroids, _ = _sample_motion_centroids(
+                Path(spec.source_path) if hasattr(spec, "source_path") else Path(source_width),
+                cfg,
+                work_dir_path,
+                num_samples=40,
+                sample_s=0.5,
+            )
+            work_dir_path.mkdir(parents=True, exist_ok=True)
+            centroids_cache.write_text(
+                _json.dumps({"centroids": centroids}, indent=2),
+                encoding="utf-8",
+            )
+
+        # Build piecewise-constant crop x expression from centroids.
+        zoom_val = max(1.0, min(2.0, float(getattr(spec.layout, "zoom", 1.0) or 1.0)))
+        scaled_w = int(source_width * (out_h / max(1, source_height)) * zoom_val)
+        scaled_h = int(out_h * zoom_val)
+        base_crop_x = (scaled_w - out_w) / 2.0
+
+        if all(c == 0.0 for c in centroids):
+            # Flat motion: use center crop
+            v_filter = f"{source_label}scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:(in_w-{out_w})/2:(in_h-{out_h})/2[base]"
+            filters.append(v_filter)
+            cur_v = "[base]"
+        else:
+            max_offset = (scaled_w - out_w) * 0.30
+            offsets = [c * max_offset for c in centroids]
+            sample_s = 0.5
+            n = len(centroids)
+
+            expr_parts: List[str] = []
+            x0 = base_crop_x + offsets[0]
+            x0_clamped = max(0.0, min(float(scaled_w - out_w), x0))
+            expr_parts.append(f"({x0_clamped:.6f})")
+
+            for i in range(1, n):
+                offset_i = base_crop_x + offsets[i]
+                offset_i_clamped = max(0.0, min(float(scaled_w - out_w), offset_i))
+                offset_prev = base_crop_x + offsets[i - 1]
+                offset_prev_clamped = max(0.0, min(float(scaled_w - out_w), offset_prev))
+                expr_parts.append(
+                    f"if(in_time>={i*sample_s:.3f},{offset_i_clamped:.6f},{offset_prev_clamped:.6f})"
+                )
+
+            expr_parts.append(f"({base_crop_x + offsets[-1]:.6f})")
+            x_expr = " + ".join(expr_parts)
+
+            y_expr = f"(in_h-{out_h})/2"
+            v_filter = f"{source_label}scale={scaled_w}:{scaled_h},crop={out_w}:{out_h}:{x_expr}:{y_expr}[base]"
+            filters.append(v_filter)
+            cur_v = "[base]"
 
     elif mode == "blurfill":
         # Background: blurred scaled to fill, Foreground: letterboxed gameplay.

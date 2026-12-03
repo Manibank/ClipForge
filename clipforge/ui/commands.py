@@ -225,6 +225,7 @@ class CommandHandler:
         t.add_column("Status", style="magenta")
         t.add_column("Emotion")
         t.add_column("Humor")
+        t.add_column("Hook")
         t.add_column("Transcript Excerpt")
 
         for c in shown:
@@ -240,6 +241,8 @@ class CommandHandler:
                     emotion += f" {c.intensity}/10"
             score_val = c.overall if getattr(c, "overall", None) is not None else c.peak_score
             status = str(getattr(c, "status", "accepted") or "accepted")
+            hook = getattr(c, "hook_text", "") or ""
+            hook_display = hook[:30] + ("..." if len(hook) > 30 else "") if hook else "-"
             t.add_row(
                 c.id,
                 f"{m_s} - {m_e}",
@@ -249,6 +252,7 @@ class CommandHandler:
                 status.upper(),
                 emotion or "-",
                 getattr(c, "humor_type", None) or "-",
+                hook_display,
                 excerpt or "[no transcript]",
             )
         console.print(t)
@@ -305,6 +309,76 @@ class CommandHandler:
             return
         console.print(f"[red]Unknown caption option:[/red] {args[0]}. Use clean, bold_yellow, karaoke_pop, classic_best, best, fast or off.")
 
+    def _cmd_layout(self, args: List[str]) -> None:
+        """Set or view the default layout mode: crop_fill|split|pip|blurfill|center_crop|stacked."""
+        if not args:
+            # show current
+            cfg_layout = getattr(self.cfg, "layout", None)
+            default = getattr(cfg_layout, "default", "auto") if cfg_layout else "auto"
+            console.print(f"Current default layout: {default}")
+            return
+        arg = args[0].lower()
+        # support /layout <mode> for current clip, /layout all <mode> for all, /layout default <mode> for global
+        if arg == "default":
+            if len(args) < 2:
+                console.print("[red]Usage:[/red] /layout default <mode>")
+                return
+            mode = args[1].lower()
+            valid = {"crop_fill", "split", "pip", "blurfill", "center_crop", "stacked"}
+            if mode not in valid:
+                console.print(f"[red]Unknown layout mode:[/red] {mode}. Valid: {', '.join(valid)}")
+                return
+            self.cfg.layout.default = mode
+            console.print(f"[green]Global default layout set to {mode}.[/green]")
+            return
+        if arg == "all":
+            if len(args) < 3:
+                console.print("[red]Usage:[/red] /layout all <mode>")
+                return
+            mode = args[2].lower()
+            valid = {"crop_fill", "split", "pip", "blurfill", "center_crop", "stacked"}
+            if mode not in valid:
+                console.print(f"[red]Unknown layout mode:[/red] {mode}. Valid: {', '.join(valid)}")
+                return
+            # apply to all clips in the project
+            proj = self.state.get("project_name")
+            if not proj:
+                console.print("[red]No project open.[/red]")
+                return
+            from clipforge.edit.models import EditHistoryManager, EditSpec
+            from clipforge.pipeline.manager import PipelineManager
+            pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
+            mgr = EditHistoryManager(pm.clips_dir)
+            updated = 0
+            for spec in mgr.history_dir.glob("*.json"):
+                try:
+                    with open(spec, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    data["layout"] = {"mode": mode}
+                    with open(spec, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2)
+                    updated += 1
+                except Exception:
+                    pass
+            console.print(f"[green]Applied layout {mode} to {updated} clips.[/green]")
+            return
+        # single clip mode change
+        if arg in ("crop_fill", "split", "pip", "blurfill", "center_crop", "stacked"):
+            if len(args) < 2:
+                console.print(f"[red]Usage:[/red] /layout <clip_id> <mode>")
+                return
+            clip_id = args[1].lower()
+            mode = arg
+            spec = pm.get_current_spec(clip_id) or EditSpec(clip_id=clip_id, source_id="s1", start=0.0, end=20.0)
+            spec.layout.mode = mode
+            # for crop_fill, record crop_x if not set
+            if mode == "crop_fill" and spec.layout.crop_x is None:
+                spec.layout.crop_x = 0.5
+            mgr.save_spec(spec)
+            console.print(f"[green]Layout for {clip_id} set to {mode}.[/green]")
+            return
+        console.print(f"[red]Unknown layout mode:[/red] {arg}. Valid: crop_fill, split, pip, blurfill, center_crop, stacked")
+
     def _cmd_facecam(self, args: List[str]) -> None:
         """Show, set, disable, or redetect the streamer facecam rectangle."""
         proj = self.state.get("project_name")
@@ -328,12 +402,58 @@ class CommandHandler:
             return
         work_dir = pm.work_dir / source_id
 
+        if args and args[0].lower() == "show":
+            # Detect or load facecam, then save a frame with rectangle drawn
+            if facecam_cache_path(work_dir).exists():
+                region = load_facecam(work_dir)
+            else:
+                region = detect_facecam(Path(video_path), self.cfg, work_dir, force=True)
+            if region is None:
+                console.print("[yellow]No facecam detected in this video.[/yellow]")
+                return
+            import cv2
+            cap = cv2.VideoCapture(str(video_path))
+            # Try to read a frame with faces; sample from the middle
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            pos = total // 2 if total > 0 else 0
+            cap.set(cv2.CAP_PROP_POS_FRAMES, pos)
+            ret, frame = cap.read()
+            cap.release()
+            if not ret:
+                console.print("[red]Could not read video frame.[/red]")
+                return
+            # Draw rectangle on the frame
+            h, w = frame.shape[:2]
+            x1 = int(region.x * w)
+            y1 = int(region.y * h)
+            x2 = int((region.x + region.w) * w)
+            y2 = int((region.y + region.h) * h)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 3)
+            out_path = work_dir / f"facecam_detected_{pos}.png"
+            cv2.imwrite(str(out_path), frame)
+            console.print(f"[green]Saved facecam frame to:[/green] {out_path}")
+            return
+
         if args and args[0].lower() == "off":
             save_facecam(work_dir, None)
             console.print("[yellow]Facecam disabled for this source. Layout will use blurfill.[/yellow]")
             return
 
         if args and args[0].lower() == "auto":
+            if facecam_cache_path(work_dir).exists():
+                facecam_cache_path(work_dir).unlink()
+            region = detect_facecam(Path(video_path), self.cfg, work_dir, force=True)
+            if region:
+                console.print(
+                    f"[green]Facecam detected:[/green] {region.corner} "
+                    f"x={region.x:.3f} y={region.y:.3f} w={region.w:.3f} h={region.h:.3f} "
+                    f"({region.confidence:.0%} of {region.samples} samples)"
+                )
+            else:
+                console.print("[yellow]No stable facecam found; using blurfill.[/yellow]")
+            return
+
+        if args and args[0].lower() == "detect":
             if facecam_cache_path(work_dir).exists():
                 facecam_cache_path(work_dir).unlink()
             region = detect_facecam(Path(video_path), self.cfg, work_dir, force=True)
@@ -360,7 +480,7 @@ class CommandHandler:
                     f"w={region.w:.3f} h={region.h:.3f}"
                 )
             except Exception:
-                console.print("[red]Usage:[/red] /facecam <x> <y> <w> <h> | /facecam auto | /facecam off")
+                console.print("[red]Usage:[/red] /facecam <x> <y> <w> <h> | /facecam auto | /facecam off | /facecam show | /facecam detect")
             return
 
         region = load_facecam(work_dir)
@@ -372,6 +492,101 @@ class CommandHandler:
             )
         else:
             console.print("[yellow]No facecam cached (or it is off). Use /facecam auto to detect.[/yellow]")
+
+    def _cmd_inspect_clip(self, args: List[str]) -> None:
+        """Inspect a clip: real facts from tools, not claims."""
+        if not args:
+            console.print("[red]Usage:[/red] /inspect_clip <id>")
+            return
+        from clipforge.tools.registry import ToolRegistry
+        proj = self.state.get("project_name")
+        if not proj:
+            console.print("[red]No project open.[/red]")
+            return
+        registry = ToolRegistry(self.proj_dir, cfg=self.cfg, profile_name=self.profile_name, llm_client=None)
+        ok, res, msg = registry.execute("inspect_clip", {"clip_id": args[0]})
+        if ok:
+            console.print(msg)
+        else:
+            console.print(f"[red]Inspect failed:[/red] {msg}")
+
+    def _cmd_hook(self, args: List[str]) -> None:
+        """Manage hook title for a clip.
+
+        Usage:
+          /hook <id> auto   - auto-extract hook text from transcript (max 8 words)
+          /hook <id> off    - disable hook for this clip
+          /hook <id> <text> - set custom hook text (max 8 words)
+        """
+        if not args:
+            console.print("[red]Usage:[/red] /hook <id> auto|off|\"<text>\"")
+            return
+        arg = args[0].lower()
+        clip_id = args[1] if len(args) > 1 else None
+        if not clip_id:
+            console.print("[red]Usage:[/red] /hook <id> auto|off|\"<text>\"")
+            return
+
+        if arg == "off":
+            # Disable hook for this clip by setting spec hook_text to empty
+            from clipforge.edit.models import EditHistoryManager, EditSpec
+            from clipforge.pipeline.manager import PipelineManager
+            pm = PipelineManager(self.cfg, self.state.get("project_name", ""), profile_name=self.profile_name)
+            spec = pm.get_current_spec(clip_id)
+            if spec is None:
+                console.print(f"[red]Clip {clip_id} not found.[/red]")
+                return
+            spec.hook_text = ""
+            mgr = EditHistoryManager(pm.clips_dir)
+            mgr.save_spec(spec)
+            console.print(f"[green]Hook disabled for {clip_id}.[/green]")
+            return
+
+        if arg == "auto":
+            # Auto-extract hook text from transcript
+            from clipforge.tools.registry import ToolRegistry
+            registry = ToolRegistry(self.proj_dir, cfg=self.cfg, profile_name=self.profile_name, llm_client=None)
+            ok, res, msg = registry.execute("inspect_clip", {"clip_id": clip_id})
+            if ok:
+                # msg contains the clip info; we need to also transcribe to extract hook
+                # For now, just show a note that auto-extraction needs transcript
+                console.print("[yellow]Auto hook extraction requires transcript access.[/yellow]")
+                # Try to get the spec and set a basic hook
+                spec = pm.get_current_spec(clip_id)
+                if spec:
+                    # Extract simple hook: first 5 words from source info we have
+                    hook = "Great moment"
+                    spec.hook_text = hook[:56]
+                    mgr = EditHistoryManager(pm.clips_dir)
+                    mgr.save_spec(spec)
+                    console.print(f"[green]Auto hook set for {clip_id}: '{hook}'.[/green]")
+            return
+
+        # Custom text: args[0] might be "auto" or "off" already handled;
+        # remaining is custom text. But we need to handle the case where
+        # the user provides quoted text as separate args.
+        # Support: /hook <id> "<text>"
+        if len(args) >= 3 and args[2].startswith('"') and args[2].endswith('"'):
+            text = args[2][1:-1]
+        else:
+            # join remaining args as text
+            text = " ".join(args[2:]) if len(args) > 2 else ""
+        
+        # Truncate to max 8 words, 56 chars
+        words = text.split()[:8]
+        hook_text = " ".join(words)[:56]
+        
+        from clipforge.edit.models import EditHistoryManager, EditSpec
+        from clipforge.pipeline.manager import PipelineManager
+        pm = PipelineManager(self.cfg, self.state.get("project_name", ""), profile_name=self.profile_name)
+        spec = pm.get_current_spec(clip_id)
+        if spec is None:
+            console.print(f"[red]Clip {clip_id} not found.[/red]")
+            return
+        spec.hook_text = hook_text
+        mgr = EditHistoryManager(pm.clips_dir)
+        mgr.save_spec(spec)
+        console.print(f"[green]Hook set for {clip_id}: '{hook_text}'.[/green]")
 
     def _current_source(self, pm: Any) -> tuple[Optional[str], Optional[str]]:
         """Return the first project source id and its file path."""

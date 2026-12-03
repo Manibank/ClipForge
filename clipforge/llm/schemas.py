@@ -39,6 +39,7 @@ class ClipJudgment(BaseModel):
     humor_type: Optional[str] = Field(default=None, description="Humor concept, e.g. clutch, cringe")
     punchline_quote: Optional[str] = Field(default=None, description="Verbatim transcript quote of the payoff")
     gate_failed: bool = False
+    hook_text: str = Field(default="", max_length=56, description="Hook title: max 8 words from transcript, burned at top for 2.5s")
 
 
 class ContextCheck(BaseModel):

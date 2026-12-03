@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, List, Optional, Type, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple, Type, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -71,6 +71,109 @@ class LLMClient:
                 retry_payload["max_tokens"] = max(int(max_tokens) * 2, 2048)
                 resp = self._post(retry_payload)
         return resp
+
+    def chat_stream(
+        self,
+        messages: List[Dict[str, Any]],
+        on_token: Optional[Callable[[str], None]] = None,
+        temperature: float = 0.7,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: int = 1024,
+        thinking: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Stream chat completions via SSE when supported, falling back to non-streaming JSON
+        (e.g. for mock servers). Returns an OpenAI-style response dict.
+        """
+        payload: Dict[str, Any] = {
+            "model": "default",
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+            "chat_template_kwargs": {"enable_thinking": bool(thinking)},
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        url = f"{self.base_url}/v1/chat/completions"
+        content_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls_map: Dict[int, Dict[str, Any]] = {}
+
+        try:
+            with httpx.stream("POST", url, json=payload, timeout=self.timeout) as r:
+                r.raise_for_status()
+                ctype = (r.headers.get("content-type") or "").lower()
+                if "text/event-stream" not in ctype:
+                    data = json.loads(r.read().decode("utf-8"))
+                    msg = (data.get("choices") or [{}])[0].get("message") or {}
+                    text = msg.get("content") or ""
+                    if text and on_token and not msg.get("tool_calls"):
+                        on_token(text)
+                    return data
+
+                for raw_line in r.iter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    tok = delta.get("content")
+                    if tok:
+                        content_parts.append(tok)
+                        if on_token:
+                            on_token(tok)
+                    rtok = delta.get("reasoning_content")
+                    if rtok:
+                        reasoning_parts.append(rtok)
+                    for tc in delta.get("tool_calls") or []:
+                        idx = int(tc.get("index", 0))
+                        entry = tool_calls_map.setdefault(
+                            idx,
+                            {"id": tc.get("id") or f"call_{idx}", "type": "function", "function": {"name": "", "arguments": ""}},
+                        )
+                        if tc.get("id"):
+                            entry["id"] = tc["id"]
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            entry["function"]["name"] += fn["name"]
+                        if fn.get("arguments"):
+                            entry["function"]["arguments"] += fn["arguments"]
+        except httpx.HTTPError as e:
+            raise LLMError(f"HTTP error: {e}") from e
+
+        full_content = "".join(content_parts)
+        full_reasoning = "".join(reasoning_parts)
+        tool_calls = [tool_calls_map[k] for k in sorted(tool_calls_map.keys())]
+
+        if not full_content.strip() and full_reasoning.strip() and not tool_calls:
+            resp = self.chat(
+                messages,
+                temperature=temperature,
+                tools=tools,
+                max_tokens=max(int(max_tokens) * 2, 2048),
+                thinking=False,
+            )
+            msg = (resp.get("choices") or [{}])[0].get("message") or {}
+            if msg.get("content") and on_token and not msg.get("tool_calls"):
+                on_token(msg["content"])
+            return resp
+
+        msg_out: Dict[str, Any] = {"role": "assistant", "content": full_content}
+        if tool_calls:
+            msg_out["tool_calls"] = tool_calls
+        return {"choices": [{"message": msg_out}]}
 
     def chat_structured(
         self,

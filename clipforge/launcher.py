@@ -175,69 +175,23 @@ def run(argv: List[str]) -> int:
         "mock_srv": mock_srv,
     }
 
+    from clipforge.llm.chat import ChatSession
     from clipforge.ui.commands import CommandHandler
     from clipforge.ui.repl import REPL
 
+    chat_session = ChatSession(cfg=cfg, profile_name=profile_name, state=state, no_llm=args.no_llm)
+    state["chat_session"] = chat_session
     cmd_handler = CommandHandler(cfg, profile_name, state)
 
     def on_slash(cmd: str, cmd_args: list) -> None:
         cmd_handler.dispatch(cmd, cmd_args)
         # Update REPL state from handler state
         repl.project_name = state.get("project_name") or "(no project)"
+        chat_session.sync_project()
 
     def on_chat(text: str) -> str:
-        if args.no_llm:
-            return "LLM is disabled (--no-llm). Use slash commands."
-        if not llm_manager.is_running() and not getattr(llm_manager, '_mock', False):
-            return "LLM is not running. Run `python -m clipforge repair` or use --mock-llm."
-        from clipforge.llm.client import LLMClient
-        import json as _json
-        client = LLMClient(llm_manager.base_url, timeout_s=cfg.llm.request_timeout_s)
-        proj = state.get("project_name")
-        sys_prompt_path = ROOT / "config" / "prompts" / "chat_system_v1.md"
-        sys_prompt = (
-            sys_prompt_path.read_text(encoding="utf-8")
-            if sys_prompt_path.exists()
-            else "You are ClipForge, a video editing assistant."
-        )
-        tools = None
-        registry = None
-        if proj:
-            from clipforge.tools.registry import ToolRegistry
-            registry = ToolRegistry(resolve(cfg.paths.projects) / proj)
-            tools = registry.get_definitions()
-
-        messages: List[dict] = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": text},
-        ]
         think = getattr(repl, "_think_mode", cfg.llm.thinking_default)
-        try:
-            for _ in range(cfg.llm.max_tool_iterations):
-                response = client.chat(
-                    messages,
-                    temperature=cfg.llm.chat_temperature,
-                    tools=tools,
-                    thinking=think,
-                )
-                msg = response["choices"][0]["message"]
-                tool_calls = msg.get("tool_calls") or []
-                if not tool_calls or not registry:
-                    return msg.get("content") or "(empty response)"
-                messages.append(msg)
-                for tc in tool_calls:
-                    fn_name = tc["function"]["name"]
-                    fn_args = _json.loads(tc["function"]["arguments"])
-                    _, _, tool_msg = registry.execute(fn_name, fn_args)
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.get("id", "call_0"),
-                        "content": tool_msg,
-                    })
-            return "Reached max tool iterations."
-        except Exception as e:
-            log.exception("Chat error")
-            return f"Chat error: {e}"
+        return chat_session.send(text, think=think)
 
     repl = REPL(
         cfg=cfg,

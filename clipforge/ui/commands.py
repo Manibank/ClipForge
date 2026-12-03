@@ -46,6 +46,7 @@ class CommandHandler:
             "/redo": self._cmd_redo,
             "/rate": self._cmd_rate,
             "/cancel": self._cmd_cancel,
+            "/reset": self._cmd_reset,
         }
         handler = handlers.get(cmd)
         if handler:
@@ -192,6 +193,17 @@ class CommandHandler:
                 excerpt or "[no transcript]",
             )
         console.print(t)
+
+    def _cmd_reset(self, args: List[str]) -> None:
+        chat_session = self.state.get("chat_session")
+        if chat_session:
+            chat_session.reset()
+        else:
+            proj = self.state.get("project_name")
+            if proj:
+                hp = resolve(self.cfg.paths.projects) / proj / "chat_history.json"
+                hp.unlink(missing_ok=True)
+        console.print("[green]Chat history cleared.[/green]")
 
     def _cmd_cancel(self, args: List[str]) -> None:
         if not args:

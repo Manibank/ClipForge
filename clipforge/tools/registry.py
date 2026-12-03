@@ -8,13 +8,31 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from clipforge.edit.models import EditHistoryManager, EditSpec, OverlayItem
 from clipforge.evalkit.logging_helpers import get_logger, log_tool_call
 
 log = get_logger("tools.registry")
+
+
+class GetCandidatesArgs(BaseModel):
+    source_id: Optional[str] = None
+    top_n: int = 10
+
+
+class GetDiagnosticsArgs(BaseModel):
+    log_lines: int = 20
+
+
+class RunScanArgs(BaseModel):
+    source_id: Optional[str] = None
+
+
+class QueueRenderArgs(BaseModel):
+    clip_id: str
+    confirmed: bool = False
 
 
 class FindCandidatesArgs(BaseModel):
@@ -73,10 +91,12 @@ class UndoRedoArgs(BaseModel):
 
 
 class ToolRegistry:
-    def __init__(self, proj_dir: Path) -> None:
+    def __init__(self, proj_dir: Path, cfg: Optional[Any] = None, profile_name: str = "laptop_cpu") -> None:
         self.proj_dir = proj_dir
         self.clips_dir = proj_dir / "clips"
         self.history_mgr = EditHistoryManager(self.clips_dir)
+        self.cfg = cfg
+        self.profile_name = profile_name
 
     def get_definitions(self) -> List[Dict[str, Any]]:
         """Return OpenAI-compatible tools schema."""
@@ -135,6 +155,38 @@ class ToolRegistry:
                     "name": "redo",
                     "description": "Redo last undone edit for a clip",
                     "parameters": UndoRedoArgs.model_json_schema(),
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_candidates",
+                    "description": "Read ranked clip candidates, scores, and reasons from candidates.json",
+                    "parameters": GetCandidatesArgs.model_json_schema(),
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_diagnostics",
+                    "description": "Read recent app logs and environment diagnostics",
+                    "parameters": GetDiagnosticsArgs.model_json_schema(),
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_scan",
+                    "description": "Run /scan (transcribe, compute signals, rank candidates) on the current source",
+                    "parameters": RunScanArgs.model_json_schema(),
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "queue_render",
+                    "description": "Render a clip (requires confirmed=true after user confirmation)",
+                    "parameters": QueueRenderArgs.model_json_schema(),
                 },
             },
         ]
@@ -230,6 +282,70 @@ class ToolRegistry:
                     log_tool_call(tool_name, arguments, res, ok=True)
                     return True, res, f"Redid edit. Current version is v{redone.version}"
                 return False, None, "Nothing to redo"
+
+            elif tool_name == "get_candidates":
+                args = GetCandidatesArgs.model_validate(arguments)
+                work_dir = self.proj_dir / "work"
+                cand_file = None
+                if args.source_id:
+                    cand_file = work_dir / args.source_id / "candidates.json"
+                elif work_dir.exists():
+                    found = list(work_dir.glob("*/candidates.json"))
+                    if found:
+                        cand_file = found[0]
+                if not cand_file or not cand_file.exists():
+                    return False, [], "No candidates.json found. Run /scan first."
+                cands = json.loads(cand_file.read_text(encoding="utf-8"))[: max(1, args.top_n)]
+                log_tool_call(tool_name, arguments, {"count": len(cands)}, ok=True)
+                return True, cands, json.dumps(cands, indent=2)
+
+            elif tool_name == "get_diagnostics":
+                args = GetDiagnosticsArgs.model_validate(arguments)
+                from clipforge.config import resolve
+                log_path = resolve("logs/app.log")
+                tail = ""
+                if log_path.exists():
+                    lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    tail = "\n".join(lines[-max(5, args.log_lines) :])
+                res = {"log_tail": tail or "(empty)"}
+                log_tool_call(tool_name, arguments, {"lines": len(tail.splitlines())}, ok=True)
+                return True, res, f"Recent app.log:\n{res['log_tail']}"
+
+            elif tool_name == "run_scan":
+                args = RunScanArgs.model_validate(arguments)
+                if not self.cfg:
+                    return False, None, "Config not available for run_scan."
+                from clipforge.pipeline.manager import PipelineManager
+                pm = PipelineManager(self.cfg, self.proj_dir.name, profile_name=self.profile_name)
+                cands = pm.scan(source_id=args.source_id)
+                res = {"candidate_count": len(cands)}
+                log_tool_call(tool_name, arguments, res, ok=True)
+                return True, res, f"Scan complete: {len(cands)} candidates generated."
+
+            elif tool_name == "queue_render":
+                args = QueueRenderArgs.model_validate(arguments)
+                if not args.confirmed:
+                    msg = f"Confirmation required: please ask the user to confirm rendering clip '{args.clip_id}' before calling queue_render with confirmed=true."
+                    log_tool_call(tool_name, arguments, {"confirmed": False}, ok=False, error=msg)
+                    return False, None, msg
+                if not self.cfg:
+                    return False, None, "Config not available for queue_render."
+                from clipforge.pipeline.render import render_clip
+                spec = self._get_or_create_spec(args.clip_id)
+                meta_file = self.proj_dir / "work" / spec.source_id / "metadata.json"
+                if not meta_file.exists():
+                    return False, None, f"Metadata missing for source {spec.source_id}"
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                out = render_clip(
+                    source_path=Path(meta["file_path"]),
+                    spec=spec,
+                    ass_path=None,
+                    output_dir=self.proj_dir / "renders",
+                    cfg=self.cfg,
+                )
+                res = {"rendered_path": str(out)}
+                log_tool_call(tool_name, arguments, res, ok=True)
+                return True, res, f"Rendered clip {args.clip_id} to {out}"
 
             else:
                 err = f"Unknown tool: {tool_name}"

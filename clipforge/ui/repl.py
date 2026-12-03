@@ -27,7 +27,7 @@ SLASH_COMMANDS = [
     "/ingest", "/scan", "/candidates", "/preview", "/clip",
     "/render", "/attach", "/assets", "/notes",
     "/undo", "/redo", "/rate",
-    "/think",
+    "/think", "/reset",
     "/queue", "/cancel", "/status", "/cleanup", "/doctor",
     "/config", "/help", "/quit",
 ]
@@ -173,6 +173,7 @@ class REPL:
             ("/redo", "Redo last undone edit"),
             ("/rate <id> up|down [note]", "Rate a clip"),
             ("/think on|off", "Toggle LLM thinking mode"),
+            ("/reset", "Clear per-project chat history"),
             ("/queue", "Show job queue"),
             ("/cancel <job>", "Cancel a queued job"),
             ("/status", "Show current status"),

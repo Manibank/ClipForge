@@ -25,7 +25,7 @@ console = Console()
 SLASH_COMMANDS = [
     "/new", "/open", "/projects",
     "/ingest", "/scan", "/candidates", "/preview", "/clip",
-    "/render", "/facecam", "/attach", "/assets", "/notes",
+    "/render", "/facecam", "/captions", "/attach", "/assets", "/notes",
     "/undo", "/redo", "/rate", "/label", "/calibrate", "/edit", "/autoedit",
     "/think", "/reset",
     "/queue", "/cancel", "/status", "/cleanup", "/doctor",
@@ -200,6 +200,7 @@ class REPL:
             ("/clip <id>", "Show clip EditSpec"),
             ("/render <id|all|top N>", "Render full 1080x1920 clip(s)"),
             ("/facecam [x y w h|auto|off]", "Show/set/detect/disable the streamer facecam"),
+            ("/captions <style|off|best|fast>", "Caption style / quality / disable captions"),
             ("/edit <id> [text]", "Qwen-directed edit (layout, zoom, cuts, captions)"),
             ("/autoedit <id>", "Automatic preset edit for a clip"),
             ("/attach <path> [alias]", "Attach an image or document"),

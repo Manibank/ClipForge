@@ -293,23 +293,27 @@ class Transcriber:
         self,
         audio_chunk: Path,
         time_offset_s: float,
+        beam_size: Optional[int] = None,
+        split_on_word: bool = True,
     ) -> List[SegmentItem]:
         """Run whisper-cli on a WAV chunk and parse JSON word/segment output."""
         if not self.is_available():
             raise RuntimeError("whisper-cli binary or model not available")
 
         out_prefix = audio_chunk.with_suffix("")
+        beam = int(beam_size) if beam_size is not None else max(1, int(getattr(self.cfg.whisper, "beam_size", 1) or 1))
         cmd = [
             str(self.whisper_bin),
             "-m", str(self.whisper_model),
             "-f", str(audio_chunk),
             "-oj",  # Output JSON
             "-of", str(out_prefix),
-            "-ml", "0",  # Max segment length in chars (0 = unlimited); -sow splits on words, not tokens
+            "-ml", "0",  # Max segment length in chars (0 = unlimited)
             "-t", str(self.threads_per_worker()),
-            "-bs", str(max(1, int(getattr(self.cfg.whisper, "beam_size", 1) or 1))),
-            "-sow",  # split on word rather than token -> clean whole words ("money", not "m"+"oney")
+            "-bs", str(beam),
         ]
+        if split_on_word:
+            cmd += ["-sow",]  # split on word rather than token -> clean whole words ("money", not "m"+"oney")
         if self.cfg.whisper.language != "auto":
             cmd += ["-l", self.cfg.whisper.language]
 
@@ -377,6 +381,30 @@ class Transcriber:
             seg_idx += 1
 
         return segments
+
+    def transcribe_slice(self, audio_wav: Path, source_id: str, start_s: float, dur_s: float) -> TranscriptResult:
+        """
+        Caption-grade transcription of a time slice: cut audio with 1s padding on both sides,
+        run whisper with the best caption settings (beam 5, split-on-word), and map back.
+        """
+        if not self.is_available():
+            return TranscriptResult(source_id=source_id, duration_s=float(dur_s), segments=[])
+        pad = 1.0
+        lo = max(0.0, float(start_s) - pad)
+        hi = float(start_s) + float(dur_s) + pad
+        chunk_wav = Path(str(audio_wav) + f".slice_{source_id}")
+        try:
+            cut_wav_chunk(audio_wav, chunk_wav, lo, hi - lo)
+            segs = self.transcribe_chunk(chunk_wav, time_offset_s=lo, beam_size=5, split_on_word=True)
+        except Exception as e:
+            log.warning("Caption-grade slice transcribe failed for %s: %s", source_id, e)
+            return TranscriptResult(source_id=source_id, duration_s=float(dur_s), segments=[])
+        finally:
+            try:
+                chunk_wav.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return TranscriptResult(source_id=source_id, duration_s=float(dur_s), segments=segs)
 
     def transcribe(
         self,

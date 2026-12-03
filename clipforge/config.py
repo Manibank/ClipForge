@@ -205,7 +205,8 @@ class ReframeConfig(BaseModel):
 class CaptionsConfig(BaseModel):
     model_config = {"extra": "forbid"}
     default_preset: str = "bold_karaoke"
-    style: str = "bold_yellow"          # clean | bold_yellow | karaoke_pop
+    style: str = "bold_yellow"          # clean | bold_yellow | karaoke_pop | classic_best
+    quality: str = "best"                # best | fast (two-pass caption transcription)
     burn_in: bool = True
     words_per_line: int = 3
     uppercase: bool = True

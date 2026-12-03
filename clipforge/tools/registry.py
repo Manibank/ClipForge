@@ -67,6 +67,10 @@ class SetCaptionsArgs(BaseModel):
     position: Optional[str] = None
 
 
+class SetCaptionQualityArgs(BaseModel):
+    quality: str = Field(..., description="Caption transcription quality: 'best' (caption-grade two-pass) or 'fast' (signal-based transcript)")
+
+
 class AddOverlayArgs(BaseModel):
     clip_id: str
     kind: str = "text"
@@ -144,6 +148,14 @@ class ToolRegistry:
                     "name": "set_captions",
                     "description": "Modify subtitle preset, size, or enabled state",
                     "parameters": SetCaptionsArgs.model_json_schema(),
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "set_caption_quality",
+                    "description": "Set caption transcription quality: 'best' runs a caption-grade two-pass Whisper pass per final clip, 'fast' uses the signal-based transcript",
+                    "parameters": SetCaptionQualityArgs.model_json_schema(),
                 },
             },
             {
@@ -269,6 +281,17 @@ class ToolRegistry:
                 res = {"clip_id": spec.clip_id, "captions": spec.captions.model_dump(), "version": spec.version}
                 log_tool_call(tool_name, arguments, res, ok=True)
                 return True, res, f"Updated captions for {args.clip_id}"
+
+            elif tool_name == "set_caption_quality":
+                args = SetCaptionQualityArgs.model_validate(arguments)
+                if not self.cfg:
+                    return False, None, "Config not available for set_caption_quality."
+                if args.quality not in ("best", "fast"):
+                    return False, None, f"Unknown caption quality: {args.quality}"
+                self.cfg.captions.quality = args.quality
+                res = {"quality": self.cfg.captions.quality}
+                log_tool_call(tool_name, arguments, res, ok=True)
+                return True, res, f"Set caption quality to {args.quality}"
 
             elif tool_name == "add_overlay":
                 args = AddOverlayArgs.model_validate(arguments)

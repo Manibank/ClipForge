@@ -41,6 +41,7 @@ class CommandHandler:
             "/clip": self._cmd_clip,
             "/render": self._cmd_render,
             "/facecam": self._cmd_facecam,
+            "/captions": self._cmd_captions,
             "/attach": self._cmd_attach,
             "/assets": self._cmd_assets,
             "/notes": self._cmd_notes,
@@ -283,6 +284,26 @@ class CommandHandler:
             console.print("[red]Usage:[/red] /preview <candidate_or_clip_id>")
             return
         self._render_targets(args, preview=True)
+
+    def _cmd_captions(self, args: List[str]) -> None:
+        """Set caption style (clean|bold_yellow|karaoke_pop|classic_best), quality (best|fast), or disable."""
+        if not args:
+            console.print("[red]Usage:[/red] /captions <style|off|best|fast>")
+            return
+        arg = args[0].lower()
+        if arg == "off":
+            self.cfg.captions.burn_in = False
+            console.print("[yellow]Captions disabled. Re-render to skip the ASS burn-in.[/yellow]")
+            return
+        if arg in ("best", "fast"):
+            self.cfg.captions.quality = arg
+            console.print(f"[green]Caption transcription quality set to {arg}.[/green]")
+            return
+        if arg in ("clean", "bold_yellow", "karaoke_pop", "classic_best"):
+            self.cfg.captions.style = arg
+            console.print(f"[green]Caption style set to {arg}.[/green]")
+            return
+        console.print(f"[red]Unknown caption option:[/red] {args[0]}. Use clean, bold_yellow, karaoke_pop, classic_best, best, fast or off.")
 
     def _cmd_facecam(self, args: List[str]) -> None:
         """Show, set, disable, or redetect the streamer facecam rectangle."""

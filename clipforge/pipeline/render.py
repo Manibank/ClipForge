@@ -486,6 +486,33 @@ def prepare_caption_file(
     if not spec.captions.enabled or not getattr(cfg.captions, "burn_in", True):
         return None
     words = _load_transcript_words(source_path, work_dir=work_dir)
+    quality = str(getattr(cfg.captions, "quality", "best") or "best")
+    cache_path = Path(tmp_dir) / f"{spec.clip_id}_v{spec.version}_best_words.json"
+    if quality == "best" and getattr(cfg.captions, "burn_in", True) and words:
+        # Second, caption-grade pass: cut audio with 1s padding, best beam (5) + split-on-word.
+        audio_wav = None
+        if work_dir:
+            audio_wav = Path(work_dir) / str(spec.source_id) / "audio.wav"
+        if audio_wav and audio_wav.exists():
+            try:
+                from clipforge.pipeline.transcribe import Transcriber
+                if cache_path.exists():
+                    import json as _json
+                    cached = _json.loads(cache_path.read_text(encoding="utf-8"))
+                    words = [WordItem(**w) for w in cached.get("words", [])]
+                else:
+                    tr = Transcriber(cfg).transcribe_slice(
+                        audio_wav, str(spec.source_id), float(spec.start), max(0.1, float(spec.end - spec.start))
+                    )
+                    words = [w for w in tr.words if w and not (w.word or "").strip()]
+                    cache_path.parent.mkdir(parents=True, exist_ok=True)
+                    cache_path.write_text(
+                        json.dumps([{"word": w.word, "start": w.start, "end": w.end, "confidence": w.confidence} for w in words], indent=2),
+                        encoding="utf-8",
+                    )
+            except Exception as e:
+                log.warning("Caption-grade best pass failed for %s; using transcript words: %s", spec.clip_id, e)
+
     if not words:
         log.info("No word timestamps for %s; captions skipped", spec.clip_id)
         return None

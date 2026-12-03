@@ -37,8 +37,24 @@ class SecondSignal:
     chat_velocity: float = 0.0
     keyword: float = 0.0
     scene_change: float = 0.0
+    hype_density: float = 0.0
+    signal_families: int = 0
     is_silence: bool = False
     combined_score: float = 0.0
+
+
+EVERYDAY_STOPWORDS = {
+    "what", "how", "why", "go", "no", "yes", "wait", "oh", "god",
+    "lets", "let's", "chat", "run", "jump",
+}
+
+STRICT_HYPE_WORDS = {
+    "insane", "unbelievable", "impossible", "clutch", "headshot", "ace",
+    "wipe", "squad", "rampage", "legendary", "crazy", "unreal", "holy",
+    "bro", "clip", "clipped", "screaming", "rekt", "destroyed", "one-shot",
+    "oneshot", "collateral", "no-scope", "noscope", "wtf", "omg", "pog",
+    "poggers", "sheesh", "cinema", "jackpot", "miracle", "comeback",
+}
 
 
 @dataclass
@@ -127,15 +143,16 @@ def compute_audio_features(
         spectral_ratio = high_energy / (rms**2 + 1e-6)
         laughter_scores[sec] = min(1.0, spectral_ratio * 0.1)
 
-    # Normalize energy vs rolling baseline
-    window = 15
+    # Normalize energy vs rolling 60s baseline (dB jump over previous minute)
     rolling_baseline = np.zeros(total_seconds, dtype=np.float32)
     for sec in range(total_seconds):
-        start = max(0, sec - window)
-        end = min(total_seconds, sec + window + 1)
+        start = max(0, sec - 60)
+        end = sec if sec > 0 else 1
         rolling_baseline[sec] = float(np.median(energy_scores[start:end])) + 1e-4
 
-    norm_energy = np.clip((energy_scores - rolling_baseline) / (rolling_baseline * 2.0), 0.0, 1.0)
+    # dB jump over previous minute (20 * log10(rms / baseline)), normalized 0..1 over +3..+15 dB
+    db_jump = 20.0 * np.log10(np.maximum(energy_scores, 1e-5) / np.maximum(rolling_baseline, 1e-5))
+    norm_energy = np.clip((db_jump - 3.0) / 12.0, 0.0, 1.0)
 
     # Normalize laughter scores to 0..1
     max_laugh = np.max(laughter_scores) if len(laughter_scores) > 0 else 1.0
@@ -200,6 +217,44 @@ def compute_transcript_features(
     return burst_norm, laugh_text, keyword_hits
 
 
+def compute_hype_density(
+    transcript: TranscriptResult,
+    total_seconds: int,
+    window_s: int = 52,
+    min_hits: int = 5,
+) -> np.ndarray:
+    """
+    Count strict hype-word hits in a ~52s sliding window or exclamation bursts.
+    Excludes everyday stopwords (what, how, why, go, no, yes, wait, oh, god, lets, chat, run, jump).
+    """
+    hits_per_sec = np.zeros(total_seconds, dtype=np.float32)
+    excl_per_sec = np.zeros(total_seconds, dtype=np.float32)
+
+    for w in transcript.words:
+        sec = int(w.start)
+        if not (0 <= sec < total_seconds):
+            continue
+        raw = w.word.strip()
+        if "!" in raw:
+            excl_per_sec[sec] += 1.0
+        clean = raw.lower().strip(".,!?:;\"'()[]")
+        if clean in EVERYDAY_STOPWORDS:
+            continue
+        if clean in STRICT_HYPE_WORDS:
+            hits_per_sec[sec] += 1.0
+
+    density = np.zeros(total_seconds, dtype=np.float32)
+    half = max(1, window_s // 2)
+    for sec in range(total_seconds):
+        lo = max(0, sec - half)
+        hi = min(total_seconds, sec + half + 1)
+        win_hits = float(np.sum(hits_per_sec[lo:hi]))
+        excl_burst = float(np.sum(excl_per_sec[max(0, sec - 5):min(total_seconds, sec + 6)]))
+        if win_hits >= min_hits or excl_burst >= 2.0:
+            density[sec] = min(1.0, max(win_hits / float(min_hits * 2), excl_burst / 4.0))
+    return density
+
+
 def compute_chat_velocity(
     chat_file: Optional[Path],
     total_seconds: int,
@@ -254,6 +309,7 @@ def compute_signals(
         norm_energy, norm_laughter, silence_mask, silence_intervals = compute_audio_features(wav_path, total_seconds)
         prog.update(task, advance=1)
         burst_norm, laugh_text, keyword_hits = compute_transcript_features(transcript, total_seconds, cfg.signals.keywords)
+        hype_density = compute_hype_density(transcript, total_seconds)
         prog.update(task, advance=1)
         chat_vel = compute_chat_velocity(chat_file, total_seconds)
         prog.update(task, advance=1)
@@ -270,16 +326,31 @@ def compute_signals(
             burs = float(burst_norm[sec])
             c_ve = float(chat_vel[sec])
             k_wd = float(keyword_hits[sec])
+            h_dn = float(hype_density[sec])
             sc_c = 0.0  # Scene change default
 
-            score = (
-                weights.audio_energy * a_en
-                + weights.laughter_like * laug
-                + weights.speech_burst * burs
-                + weights.chat_velocity * c_ve
-                + weights.keyword * k_wd
-                + weights.scene_change * sc_c
-            )
+            # Count independent active signal families
+            audio_active = (a_en >= 0.25) or (laug >= 0.35)
+            speech_active = (h_dn > 0.0) or (burs >= 0.50) or (k_wd > 0.0)
+            chat_active = c_ve >= 0.25
+            visual_active = sc_c >= 0.35
+
+            families = int(audio_active) + int(speech_active) + int(chat_active) + int(visual_active)
+
+            # Picture-only signals (menus, scene cuts) must not carry a candidate alone
+            if visual_active and not (audio_active or speech_active or chat_active):
+                score = 0.0
+            else:
+                score = (
+                    weights.audio_energy * a_en
+                    + weights.laughter_like * laug
+                    + weights.speech_burst * max(burs, h_dn)
+                    + weights.chat_velocity * c_ve
+                    + weights.keyword * max(k_wd, h_dn)
+                    + weights.scene_change * sc_c
+                )
+                if families >= 2:
+                    score += 0.12 * (families - 1)
 
             second_signals.append(
                 SecondSignal(
@@ -290,6 +361,8 @@ def compute_signals(
                     chat_velocity=c_ve,
                     keyword=k_wd,
                     scene_change=sc_c,
+                    hype_density=h_dn,
+                    signal_families=families,
                     is_silence=bool(silence_mask[sec]),
                     combined_score=float(min(1.0, max(0.0, score))),
                 )

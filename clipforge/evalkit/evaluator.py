@@ -112,15 +112,19 @@ def evaluate_golden_set(
 def append_clip_rating(
     project_dir: Path,
     clip_id: str,
-    rating: str,  # up | down
+    rating: str,  # 1-10 or up | down
     note: str = "",
     clip_type: str = "funny",
     score: float = 0.0,
+    scores_summary: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Appends feedback to projects/<p>/ratings.jsonl."""
+    """Appends feedback to projects/<p>/ratings.jsonl and projects/<p>/clip-labels.csv."""
+    import csv
+
+    ts = datetime.now(timezone.utc).isoformat()
     ratings_file = project_dir / "ratings.jsonl"
     record = {
-        "ts": datetime.now(timezone.utc).isoformat(),
+        "ts": ts,
         "clip_id": clip_id,
         "rating": rating,
         "note": note,
@@ -129,3 +133,12 @@ def append_clip_rating(
     }
     with open(ratings_file, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    csv_file = project_dir / "clip-labels.csv"
+    write_header = not csv_file.exists() or csv_file.stat().st_size == 0
+    scores_str = json.dumps(scores_summary if scores_summary is not None else {"score": score}, ensure_ascii=False)
+    with open(csv_file, "a", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        if write_header:
+            writer.writerow(["clip_id", "scores", "rating", "timestamp", "note"])
+        writer.writerow([clip_id, scores_str, rating, ts, note])

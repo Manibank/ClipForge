@@ -24,7 +24,7 @@ from clipforge.config import ClipForgeConfig, ROOT, resolve
 from clipforge.evalkit.logging_helpers import get_logger
 from clipforge.llm.client import LLMClient
 from clipforge.llm.schemas import ClipJudgment, ScoreBreakdown, VisionJudgment
-from clipforge.pipeline.candidates import CandidateClip
+from clipforge.pipeline.candidates import CandidateClip, snap_to_sentence_boundaries
 from clipforge.pipeline.transcribe import TranscriptResult
 
 log = get_logger("pipeline.judge")
@@ -37,24 +37,87 @@ def load_clip_types() -> Dict[str, Any]:
     return data.get("clip_types", {})
 
 
-def compute_overall_score(scores: ScoreBreakdown, clip_type: str, type_defs: Dict[str, Any]) -> float:
-    """Compute overall score (0..10) strictly using Python rubric weights."""
-    t_info = type_defs.get(clip_type, {})
-    weights = t_info.get("weights", {"hook": 0.3, "standalone": 0.25, "payoff": 0.3, "boundaries": 0.15})
-    val = (
-        scores.hook * weights.get("hook", 0.3)
-        + scores.standalone * weights.get("standalone", 0.25)
-        + scores.payoff * weights.get("payoff", 0.3)
-        + scores.boundaries * weights.get("boundaries", 0.15)
+CATEGORY_DURATION_MAP: Dict[str, Tuple[float, float, float]] = {
+    # category: (target_s, min_s, max_s) — all within global 15-60s
+    "quick_reaction": (18.0, 15.0, 22.0),
+    "action_clutch": (28.0, 22.0, 35.0),
+    "funny_setup": (38.0, 30.0, 45.0),
+    "story_explain": (52.0, 42.0, 60.0),
+}
+
+
+def plan_clip_duration(category: Optional[str], variation: float = 0.0) -> Tuple[float, float, float]:
+    """
+    Map clip category to (target_s, min_s, max_s) in 15-60s with ~+-10% variation.
+    """
+    target, lo, hi = CATEGORY_DURATION_MAP.get(category or "", (28.0, 15.0, 60.0))
+    clamped_var = max(-0.10, min(0.10, variation))
+    varied = max(15.0, min(60.0, target * (1.0 + clamped_var)))
+    return round(varied, 2), max(15.0, lo), min(60.0, hi)
+
+
+def compute_overall_score(
+    scores: ScoreBreakdown,
+    clip_type: str,
+    type_defs: Dict[str, Any],
+    signal_families: int = 0,
+) -> float:
+    """
+    Compute judge_total = weighted(hook 0.30, payoff 0.25, standalone 0.15, emotion 0.15, shareability 0.15)
+    plus a small bonus when 2+ independent signal families agree.
+    Falls back to clip_types.yaml rubric weights when emotion/shareability are not provided.
+    """
+    if scores.emotion is not None or scores.shareability is not None:
+        emo = scores.emotion if scores.emotion is not None else 5
+        share = scores.shareability if scores.shareability is not None else 5
+        val = (
+            scores.hook * 0.30
+            + scores.payoff * 0.25
+            + scores.standalone * 0.15
+            + emo * 0.15
+            + share * 0.15
+        )
+    else:
+        t_info = type_defs.get(clip_type, {})
+        weights = t_info.get("weights", {"hook": 0.3, "standalone": 0.25, "payoff": 0.3, "boundaries": 0.15})
+        val = (
+            scores.hook * weights.get("hook", 0.3)
+            + scores.standalone * weights.get("standalone", 0.25)
+            + scores.payoff * weights.get("payoff", 0.3)
+            + scores.boundaries * weights.get("boundaries", 0.15)
+        )
+    agreement_bonus = min(0.5, 0.25 * max(0, signal_families - 1))
+    return round(min(10.0, float(val) + agreement_bonus), 2)
+
+
+def neutral_fallback_judgment(
+    candidate: CandidateClip,
+    type_defs: Dict[str, Any],
+) -> ClipJudgment:
+    """Neutral 5s fallback when LLM returns invalid JSON after retry; flagged with fallback=True."""
+    clip_type = candidate.suggested_type if candidate.suggested_type in type_defs else "funny"
+    scores = ScoreBreakdown(hook=5, standalone=5, payoff=5, emotion=5, shareability=5, boundaries=5)
+    overall = compute_overall_score(scores, clip_type, type_defs, signal_families=getattr(candidate, "signal_families", 0))
+    return ClipJudgment(
+        candidate_id=candidate.id,
+        type=clip_type,  # type: ignore
+        clip_category="action_clutch",
+        start=candidate.start,
+        end=candidate.end,
+        scores=scores,
+        overall=overall,
+        title=f"{clip_type.capitalize()} moment @ {int(candidate.start)}s",
+        reason=f"Neutral fallback (invalid LLM JSON); transcript: {candidate.transcript_excerpt[:80]}",
+        needs_frames=False,
+        fallback=True,
     )
-    return round(float(val), 2)
 
 
 def deterministic_fallback_judgment(
     candidate: CandidateClip,
     type_defs: Dict[str, Any],
 ) -> ClipJudgment:
-    """Deterministic fallback when LLM fails or is unavailable."""
+    """Deterministic fallback when LLM is unavailable."""
     clip_type = candidate.suggested_type
     if clip_type not in type_defs:
         clip_type = "funny"
@@ -65,12 +128,14 @@ def deterministic_fallback_judgment(
         hook=min(10, base_val + 1),
         standalone=base_val,
         payoff=min(10, base_val + 2),
+        emotion=base_val,
+        shareability=base_val,
         boundaries=max(5, base_val),
     )
-    overall = compute_overall_score(scores, clip_type, type_defs)
+    overall = compute_overall_score(scores, clip_type, type_defs, signal_families=getattr(candidate, "signal_families", 0))
     return ClipJudgment(
         candidate_id=candidate.id,
-        type=clip_type,
+        type=clip_type,  # type: ignore
         start=candidate.start,
         end=candidate.end,
         scores=scores,
@@ -86,14 +151,14 @@ def validate_and_snap_judgment(
     transcript: TranscriptResult,
     source_duration_s: float,
     type_defs: Dict[str, Any],
+    signal_families: int = 0,
 ) -> Optional[ClipJudgment]:
     """
-    Apply deterministic validation and snapping rules:
+    Apply deterministic validation and sentence-boundary snapping rules:
     - type must exist in clip_types.yaml
-    - start/end inside source
-    - snap to word boundaries
-    - duration clamped to type min/max
-    - recompute overall from rubric weights
+    - snap start/end to sentence boundaries using Whisper word timestamps
+    - duration respects planner category (15-60s) without hard-coded 15-30s truncation
+    - recompute overall from rubric weights + agreement bonus
     """
     clip_type = judgment.type
     if clip_type not in type_defs:
@@ -101,34 +166,26 @@ def validate_and_snap_judgment(
         return None
 
     t_info = type_defs[clip_type]
-    min_s = float(t_info.get("min_s", 15.0))
-    max_s = float(t_info.get("max_s", 60.0))
-    tail_s = float(t_info.get("tail_s", 1.0))
+    if judgment.clip_category:
+        _, min_s, max_s = plan_clip_duration(judgment.clip_category)
+    else:
+        min_s = float(t_info.get("min_s", 15.0))
+        max_s = float(t_info.get("max_s", 60.0))
 
-    words = transcript.words
     start = max(0.0, judgment.start)
     end = min(source_duration_s, judgment.end)
-
-    if words:
-        # Snap start to nearest word start
-        best_w_start = min(words, key=lambda w: abs(w.start - start)).start
-        # Snap end to nearest word end + tail_s
-        best_w_end = min(words, key=lambda w: abs(w.end - end)).end + tail_s
-        start = max(0.0, best_w_start)
-        end = min(source_duration_s, best_w_end)
-
-    dur = end - start
-    if dur < min_s:
-        end = min(source_duration_s, start + min_s)
-    elif dur > max_s:
-        end = start + max_s
+    start, end, _ = snap_to_sentence_boundaries(
+        start, end, transcript, source_duration_s, min_dur=min_s, max_dur=max_s
+    )
 
     judgment.start = round(start, 2)
     judgment.end = round(end, 2)
-    judgment.overall = compute_overall_score(judgment.scores, clip_type, type_defs)
+    judgment.overall = compute_overall_score(
+        judgment.scores, clip_type, type_defs, signal_families=signal_families
+    )
 
     min_overall = t_info.get("min_overall", 5)
-    if judgment.overall < min_overall:
+    if judgment.overall < min_overall and not judgment.fallback:
         log.info("Clip %s rejected: overall %.1f < min %d", judgment.candidate_id, judgment.overall, min_overall)
         return None
 
@@ -166,6 +223,22 @@ def filter_overlapping_judgments(
     return sorted(kept, key=lambda j: j.start)
 
 
+FEW_SHOT_EXAMPLES = """
+## Few-Shot Calibration Examples
+Example 1 (GREAT, overall ~9):
+- Transcript: "Wait he's one-shot behind the box—NO WAY! Collateral through smoke! Clip that!"
+- JSON: {"candidate_id":"ex1","type":"hype","clip_category":"action_clutch","start":10.0,"end":36.0,"scores":{"hook":9,"payoff":10,"standalone":9,"emotion":9,"shareability":9,"boundaries":9},"title":"Collateral through smoke","reason":"Transcript builds tension ('one-shot behind the box') to an explosive payoff ('Collateral through smoke!')."}
+
+Example 2 (MEDIOCRE, overall ~5):
+- Transcript: "Okay let's loot this building and maybe rotate east. Oh nice, a level two vest."
+- JSON: {"candidate_id":"ex2","type":"funny","clip_category":"quick_reaction","start":40.0,"end":58.0,"scores":{"hook":5,"payoff":5,"standalone":6,"emotion":4,"shareability":4,"boundaries":6},"title":"Looting level two vest","reason":"Transcript shows routine looting ('loot this building') with mild payoff and low emotional stakes."}
+
+Example 3 (BAD, overall ~2):
+- Transcript: "Hold on my settings menu is lagging... yeah let me change my sensitivity."
+- JSON: {"candidate_id":"ex3","type":"tutorial","clip_category":"quick_reaction","start":70.0,"end":85.0,"scores":{"hook":2,"payoff":2,"standalone":2,"emotion":2,"shareability":1,"boundaries":5},"title":"Menu settings tweak","reason":"Transcript is menu housekeeping ('settings menu is lagging') with no hook or payoff."}
+"""
+
+
 class ClipJudge:
     def __init__(self, cfg: ClipForgeConfig, llm_client: Optional[LLMClient] = None) -> None:
         self.cfg = cfg
@@ -178,17 +251,23 @@ class ClipJudge:
         transcript: TranscriptResult,
         source_dur: float,
     ) -> ClipJudgment:
-        """Judge a single candidate using LLM (with fallback)."""
+        """Judge a single candidate using LLM (temperature 0.1, few-shot, neutral 5s fallback)."""
+        families = getattr(candidate, "signal_families", 0)
         if not self.llm_client:
             raw_judgment = deterministic_fallback_judgment(candidate, self.type_defs)
         else:
             prompt_file = ROOT / "config" / "prompts" / "judge_v1.md"
             sys_prompt = prompt_file.read_text(encoding="utf-8") if prompt_file.exists() else "You are ClipForge judge."
+            sys_prompt += (
+                "\n" + FEW_SHOT_EXAMPLES +
+                "\nClassify clip_category as one of: quick_reaction, action_clutch, funny_setup, story_explain. "
+                "Your reason MUST reference specific words from the transcript."
+            )
 
             user_msg = (
                 f"Candidate ID: {candidate.id}\n"
                 f"Time window: {candidate.start:.1f}s to {candidate.end:.1f}s (duration {candidate.duration:.1f}s)\n"
-                f"Peak second: {candidate.peak_second}s (score: {candidate.peak_score:.2f})\n"
+                f"Peak second: {candidate.peak_second}s (score: {candidate.peak_score:.2f}, signal_families: {families})\n"
                 f"Suggested type: {candidate.suggested_type}\n"
                 f"Signals breakdown: {json.dumps(candidate.signals_summary)}\n"
                 f"Transcript excerpt:\n{candidate.transcript_excerpt}\n"
@@ -202,20 +281,22 @@ class ClipJudge:
             parsed, _ = self.llm_client.chat_structured(
                 messages=messages,
                 schema=ClipJudgment,
-                temperature=self.cfg.llm.json_temperature,
-                max_retries=2,
+                temperature=0.1,
+                max_retries=1,
                 prompt_version="judge_v1",
                 mode="text",
             )
 
             if parsed is None:
-                log.warning("LLM structured output failed after retries; falling back to deterministic judgment")
-                raw_judgment = deterministic_fallback_judgment(candidate, self.type_defs)
+                log.warning("LLM structured output invalid after retry for %s; falling back to neutral 5s", candidate.id)
+                raw_judgment = neutral_fallback_judgment(candidate, self.type_defs)
             else:
                 raw_judgment = parsed
 
-        validated = validate_and_snap_judgment(raw_judgment, transcript, source_dur, self.type_defs)
-        return validated or deterministic_fallback_judgment(candidate, self.type_defs)
+        validated = validate_and_snap_judgment(
+            raw_judgment, transcript, source_dur, self.type_defs, signal_families=families
+        )
+        return validated or neutral_fallback_judgment(candidate, self.type_defs)
 
     def judge_all(
         self,
@@ -243,6 +324,12 @@ class ClipJudge:
                 judged.append(j)
                 prog.update(task, advance=1, description=f"Judging candidates ({idx}/{total})")
                 hb.touch()
+
+        # Run frame vision only on the top ~8 (cfg.judge.frame_top_k) candidates, never all
+        top_k = max(1, min(8, int(getattr(self.cfg.judge, "frame_top_k", 8))))
+        top_ids = {j.candidate_id for j in sorted(judged, key=lambda x: x.overall, reverse=True)[:top_k]}
+        for j in judged:
+            j.needs_frames = j.candidate_id in top_ids
 
         filtered = filter_overlapping_judgments(judged, max_overlap_pct=self.cfg.judge.overlap_reject_pct)
 

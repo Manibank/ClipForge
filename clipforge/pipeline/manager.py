@@ -132,11 +132,13 @@ class PipelineManager:
         # 3. Candidates
         log.info("Generating candidates for %s", source_id)
         t0 = time.monotonic()
+        vpath = Path(meta_dict["file_path"]) if meta_dict.get("file_path") else None
         candidates = generate_candidates(
             timeline=timeline,
             transcript=transcript,
             cfg=self.cfg,
             work_dir=s_work,
+            video_path=vpath,
         )
         t_cand = time.monotonic() - t0
         self.last_timings["candidates"] = t_cand

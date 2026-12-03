@@ -164,15 +164,19 @@ class CommandHandler:
         if not proj:
             console.print("[red]No project open.[/red]")
             return
-        source_id = args[0] if args else None
+        show_all = "--all" in args
+        non_flag = [a for a in args if not a.startswith("--")]
+        source_id = non_flag[0] if non_flag else None
         from clipforge.pipeline.manager import PipelineManager
-        pm = PipelineManager(self.cfg, proj)
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
         candidates = pm.get_candidates(source_id)
         if not candidates:
             console.print("[dim]No candidates found. Run /scan first.[/dim]")
             return
 
-        t = Table(title="Candidate Clips", show_header=True, header_style="bold cyan")
+        shown = candidates if show_all else candidates[:12]
+        title = f"Candidate Clips ({len(shown)}/{len(candidates)})"
+        t = Table(title=title, show_header=True, header_style="bold cyan")
         t.add_column("ID", style="cyan")
         t.add_column("Time Range")
         t.add_column("Dur", justify="right")
@@ -180,7 +184,7 @@ class CommandHandler:
         t.add_column("Score", justify="right")
         t.add_column("Transcript Excerpt")
 
-        for c in candidates:
+        for c in shown:
             m_s = f"{int(c.start//60):02d}:{c.start%60:04.1f}"
             m_e = f"{int(c.end//60):02d}:{c.end%60:04.1f}"
             excerpt = (c.transcript_excerpt[:50] + "...") if len(c.transcript_excerpt) > 50 else c.transcript_excerpt
@@ -193,6 +197,8 @@ class CommandHandler:
                 excerpt or "[no transcript]",
             )
         console.print(t)
+        if not show_all and len(candidates) > len(shown):
+            console.print(f"[dim]Showing top {len(shown)} of {len(candidates)}. Use `/candidates --all` to view all.[/dim]")
 
     def _cmd_reset(self, args: List[str]) -> None:
         chat_session = self.state.get("chat_session")
@@ -399,17 +405,38 @@ class CommandHandler:
 
     def _cmd_rate(self, args: List[str]) -> None:
         if len(args) < 2:
-            console.print("[red]Usage:[/red] /rate <clip_id> up|down [optional note]")
+            console.print("[red]Usage:[/red] /rate <clip_id> <1-10|up|down> [optional note]")
             return
         proj = self.state.get("project_name")
         if not proj:
             console.print("[red]No project open.[/red]")
             return
+        rating_raw = args[1].lower()
+        if rating_raw not in ("up", "down"):
+            try:
+                val = int(rating_raw)
+                if not (1 <= val <= 10):
+                    raise ValueError
+            except ValueError:
+                console.print("[red]Rating must be 1-10 (or up/down).[/red]")
+                return
         from clipforge.evalkit.evaluator import append_clip_rating
+        from clipforge.pipeline.manager import PipelineManager
         proj_dir = resolve(self.cfg.paths.projects) / proj
+        pm = PipelineManager(self.cfg, proj, profile_name=self.profile_name)
+        cand = next((c for c in pm.get_candidates() if c.id == args[0]), None)
+        scores_summary = cand.signals_summary if cand else None
+        score_val = cand.peak_score if cand else 0.0
         note = " ".join(args[2:]) if len(args) > 2 else ""
-        append_clip_rating(proj_dir, clip_id=args[0], rating=args[1], note=note)
-        console.print(f"[green]Recorded rating ({args[1]}) for clip {args[0]}[/green]")
+        append_clip_rating(
+            proj_dir,
+            clip_id=args[0],
+            rating=args[1],
+            note=note,
+            score=score_val,
+            scores_summary=scores_summary,
+        )
+        console.print(f"[green]Recorded rating ({args[1]}) for clip {args[0]} in clip-labels.csv[/green]")
 
     def _cmd_new(self, args: List[str]) -> None:
         if not args:

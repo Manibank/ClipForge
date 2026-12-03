@@ -85,14 +85,14 @@ signals:
   window_s: 1.0                  # Per-second feature computation
 
 candidates:
-  per_hour: 12
+  per_hour: 24
   preroll_s: [3, 8]             # Min and max pre-roll before peak
   min_gap_s: 20                  # Non-max suppression gap
-  top_k_for_frames: 5            # Top K candidates to pass to vision judging
+  top_k_for_frames: 8            # Top K candidates to pass to vision judging
 
 judge:
   min_overall: 5                 # Reject clips below this overall score
-  frame_top_k: 5                 # Send frames for the top K candidates
+  frame_top_k: 8                 # Send frames for the top K candidates
   overlap_reject_pct: 0.30       # Reject if > 30% overlap with higher-scored clip
   transcript_max_chars: 2000     # Trim transcript excerpt to this
 

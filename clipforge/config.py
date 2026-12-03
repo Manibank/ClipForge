@@ -169,10 +169,10 @@ class SignalsConfig(BaseModel):
 
 class CandidatesConfig(BaseModel):
     model_config = {"extra": "forbid"}
-    per_hour: int = 12
+    per_hour: int = 24
     preroll_s: List[float] = Field(default_factory=lambda: [3.0, 8.0])
     min_gap_s: float = 20.0
-    top_k_for_frames: int = 5
+    top_k_for_frames: int = 8
     frame_max_n: int = 6
     frame_max_px: int = 336
 
@@ -180,7 +180,7 @@ class CandidatesConfig(BaseModel):
 class JudgeConfig(BaseModel):
     model_config = {"extra": "forbid"}
     min_overall: int = 5
-    frame_top_k: int = 5
+    frame_top_k: int = 8
     overlap_reject_pct: float = 0.30
     transcript_max_chars: int = 2000
 
